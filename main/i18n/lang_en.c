@@ -54,6 +54,7 @@ const char *lang_en_strings[STR_COUNT] = {
     [STR_BTN_START_WASHING] = "WASHING",
     [STR_BTN_CONFIRM]       = "CONFIRM",
     [STR_BTN_RESET_FAULT]   = "RESET",
+    [STR_BTN_SILENCE]       = "SILENCE ALARMS",
     [STR_BTN_APPLY]         = "APPLY",
 
     /* Labels - equipment */
@@ -108,6 +109,9 @@ const char *lang_en_strings[STR_COUNT] = {
     [STR_DIAG_HEAP_MIN]     = "Min heap",
     [STR_DIAG_UPTIME]       = "Uptime",
     [STR_DIAG_MQTT_STATUS]  = "MQTT status",
+    [STR_DIAG_MQTT_BROKER]  = "MQTT broker",
+    [STR_DIAG_CONTROLLER]   = "Controller",
+    [STR_DIAG_POWER]        = "POWER (KWS-306L)",
     [STR_DIAG_MODBUS]       = "Modbus",
 
     /* Status */
@@ -194,3 +198,65 @@ const char *lang_en_strings[STR_COUNT] = {
 
 _Static_assert(sizeof(lang_en_strings) / sizeof(lang_en_strings[0]) == STR_COUNT,
                "lang_en_strings size mismatch with str_id_t");
+
+#include <string.h>
+
+typedef struct {
+    const char *code;
+    const char *text;
+} alarm_text_t;
+
+static const alarm_text_t ALARM_TEXTS[] = {
+    {"ESTOP", "Emergency stop"},
+    {"SOURCE_EMPTY", "Source tank empty"},
+    {"INTERM_EMPTY", "Intermediate tank empty"},
+    {"P1_HIGH", "P1 pressure high"},
+    {"P3_HIGH", "P3 pressure high"},
+    {"P4_HIGH", "P4 pressure high"},
+    {"T_HIGH", "Temperature high"},
+    {"FILTER_DP", "Filter clogged"},
+    {"PUMP1_TIMEOUT", "Feed pump confirmation timeout"},
+    {"PUMP2_TIMEOUT", "Stage 1 pump confirmation timeout"},
+    {"PUMP3_TIMEOUT", "Stage 2 pump confirmation timeout"},
+    {"SENSOR_P1", "P1 sensor fault"},
+    {"SENSOR_P2", "P2 sensor fault"},
+    {"SENSOR_P3", "P3 sensor fault"},
+    {"SENSOR_P4", "P4 sensor fault"},
+    {"SENSOR_T", "Temperature sensor fault"},
+    {"MQTT_DISC", "MQTT disconnected"},
+    {"MODBUS_OFF", "Modbus device offline"},
+    {"STATE_CHG", "Operating state changed"},
+    {"FAULT_RST", "Fault reset"},
+    {"MANUAL_DEP", "Manual equipment dependency violated"},
+    {"SYS_START", "System started"},
+    {"DO_READBACK", "Relay output readback mismatch"},
+    {"I2C_HUNG", "I2C bus timeout"},
+    {"MB_LOCK_HUNG", "Modbus data lock timeout"},
+    {"UNEXP_RST", "Unexpected restart"},
+    {"RST_DURING_OP", "Restart during operation"},
+    {"STEP_TIMEOUT", "AUTO step timeout"},
+    {"LOW_HEAP", "Low free heap"},
+    {"PUMP_LP_NO_I", "LP pump has no current"},
+    {"PUMP_HP_NO_I", "HP pump has no current"},
+    {"PUMP_LP_OVT", "LP pump overtemperature"},
+    {"PUMP_HP_OVT", "HP pump overtemperature"},
+    {"KWS_V_OOR", "KWS voltage out of range"},
+    {"KWS_OFFLINE", "KWS meter offline"},
+    {"DEV_CHK_FAIL", "Modbus device health check failed"},
+    {"AI_BAD_MODE", "Analog input is not in 4-20 mA mode"},
+    {"AI_WRONG_ADDR", "Analog input wrong Modbus address"},
+    {"AI_VER_MISMATCH", "Analog input firmware mismatch"},
+    {"AI_RANGE_OOR", "Analog input value out of range"},
+    {"SL21_RANGE_OOR", "SL21 measurement out of range"},
+    {"URZH_RANGE_OOR", "Flowmeter measurement out of range"},
+    {"KWS_RANGE_OOR", "KWS measurement out of range"},
+};
+
+const char *lang_en_alarm_text(const char *code)
+{
+    if (!code) return "";
+    for (size_t i = 0; i < sizeof(ALARM_TEXTS) / sizeof(ALARM_TEXTS[0]); i++) {
+        if (strcmp(ALARM_TEXTS[i].code, code) == 0) return ALARM_TEXTS[i].text;
+    }
+    return code;
+}

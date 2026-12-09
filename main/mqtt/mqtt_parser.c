@@ -13,6 +13,7 @@
  * - ro_plant/status/flow/{Q1..Q4}  -- расходомеры
  * - ro_plant/status/conductivity/{s1..s4} -- кондуктометры (s4=концентрат)
  * - ro_plant/status/power/{lp,hp}  -- счётчики KWS-306L (НД и ВД-насос)
+ * - ro_plant/status/config/{pressure,doser,washing,timeouts} -- подтверждённые уставки
  * - ro_plant/status/telemetry      -- расчетная телеметрия
  * - ro_plant/status/doser          -- статус дозатора
  * - ro_plant/status/interlocks     -- блокировки
@@ -27,6 +28,7 @@
 #include "alarm_ring.h"
 #include "cJSON.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include <string.h>
 #include <stdio.h>
 #include <math.h>
@@ -363,6 +365,72 @@ static void parse_power(const cJSON *json, const char *name)
     plant_data_set_power_meter(idx, &pm);
 }
 
+/* ---- Подтверждённые контроллером настройки ---- */
+
+static void mark_config_received(void)
+{
+    if (plant_data_lock(10)) {
+        plant_data_get_mutable()->last_msg_time_us = esp_timer_get_time();
+        plant_data_unlock();
+    }
+}
+
+static void parse_config(const cJSON *json, const char *section)
+{
+    if (strcmp(section, "pressure") == 0) {
+        settings_pressure_t s = {
+            .p1_max = json_get_float(json, "p1_max", NAN),
+            .p3_max = json_get_float(json, "p3_max", NAN),
+            .p4_max = json_get_float(json, "p4_max", NAN),
+            .filter_dp_warn = json_get_float(json, "filter_dp_warn", NAN),
+        };
+        if (!isfinite(s.p1_max) || !isfinite(s.p3_max) ||
+            !isfinite(s.p4_max) || !isfinite(s.filter_dp_warn)) return;
+        plant_data_save_settings_pressure(&s);
+        plant_data_settings_confirm(SETTINGS_PRESSURE);
+    } else if (strcmp(section, "doser") == 0) {
+        settings_doser_t s = {
+            .run_time_min = json_get_int(json, "run_time_min", -1),
+            .cycle_time_min = json_get_int(json, "cycle_time_min", -1),
+        };
+        if (s.run_time_min < 0 || s.cycle_time_min < 0) return;
+        plant_data_save_settings_doser(&s);
+        plant_data_settings_confirm(SETTINGS_DOSER);
+    } else if (strcmp(section, "washing") == 0) {
+        settings_washing_t s = {
+            .target_temp_C = json_get_float(json, "target_temp_C", NAN),
+            .max_temp_C = json_get_float(json, "max_temp_C", NAN),
+            .t_overshoot_C = json_get_float(json, "t_overshoot_C", NAN),
+            .hysteresis_C = json_get_float(json, "hysteresis_C", NAN),
+            .heat_timeout_min = json_get_int(json, "heat_timeout_min", -1),
+            .supply_time_min = json_get_int(json, "supply_time_min", -1),
+            .drain_time_min = json_get_int(json, "drain_time_min", -1),
+        };
+        if (!isfinite(s.target_temp_C) || !isfinite(s.max_temp_C) ||
+            !isfinite(s.t_overshoot_C) || !isfinite(s.hysteresis_C) ||
+            s.heat_timeout_min < 0 || s.supply_time_min < 0 || s.drain_time_min < 0) return;
+        plant_data_save_settings_washing(&s);
+        plant_data_settings_confirm(SETTINGS_WASHING);
+    } else if (strcmp(section, "timeouts") == 0) {
+        int previous_step = 60;
+        if (plant_data_lock(10)) {
+            previous_step = plant_data_get()->set_timeouts.step_timeout_s;
+            plant_data_unlock();
+        }
+        settings_timeouts_t s = {
+            .pump_confirm_ms = json_get_int(json, "pump_confirm_ms", -1),
+            .pump_ramp_ms = json_get_int(json, "pump_ramp_ms", -1),
+            .step_timeout_s = json_get_int(json, "step_timeout_s", previous_step),
+        };
+        if (s.pump_confirm_ms < 0 || s.pump_ramp_ms < 0 || s.step_timeout_s < 0) return;
+        plant_data_save_settings_timeouts(&s);
+        plant_data_settings_confirm(SETTINGS_TIMEOUTS);
+    } else {
+        return;
+    }
+    mark_config_received();
+}
+
 /* ---- Парсер телеметрии ---- */
 
 /**
@@ -434,7 +502,7 @@ static void parse_interlocks(const cJSON *json)
  *
  * JSON содержит: heap_free, heap_min, uptime_s, wdt_stale,
  * вложенный объект stack (остатки стеков задач),
- * вложенный объект modbus (ошибки и статус устройств на шине).
+ * массив modbus (slave-адрес, ошибки и статус каждого устройства).
  */
 static void parse_diagnostics(const cJSON *json)
 {
@@ -466,14 +534,20 @@ static void parse_diagnostics(const cJSON *json)
     if (modbus && cJSON_IsArray(modbus)) {
         int total = cJSON_GetArraySize(modbus);
         int n = total < DIAG_MAX_MB_DEVICES ? total : DIAG_MAX_MB_DEVICES;
+        if (total > DIAG_MAX_MB_DEVICES) {
+            ESP_LOGW(TAG, "diagnostics.modbus has %d devices, keeping first %d",
+                     total, DIAG_MAX_MB_DEVICES);
+        }
+        diag.modbus_count = (uint8_t)n;
         for (int i = 0; i < n; i++) {
             cJSON *dev = cJSON_GetArrayItem(modbus, i);
             if (!dev || !cJSON_IsObject(dev)) continue;
+            diag.modbus_addr[i] = (uint8_t)json_get_int(dev, "addr", 0);
             diag.modbus_errors[i] = json_get_u32(dev, "errors", 0);
             diag.modbus_online[i] = json_get_bool(dev, "online", false);
         }
-        // Оставшиеся слоты (если устройств меньше DIAG_MAX_MB_DEVICES) сбросить в "оффлайн без ошибок"
         for (int i = n; i < DIAG_MAX_MB_DEVICES; i++) {
+            diag.modbus_addr[i] = 0;
             diag.modbus_errors[i] = 0;
             diag.modbus_online[i] = false;
         }
@@ -572,8 +646,13 @@ void mqtt_handle_incoming(const char *topic, int topic_len,
      */
     if (strcmp(topic_buf, MQTT_TOPIC_AVAILABILITY) == 0) {
         ESP_LOGI(TAG, "controller availability=%.*s", data_len, data);
-        bool online = (data_len >= 6 && strncmp(data, "online", 6) == 0);
-        plant_data_set_controller_online(online);
+        bool online = (data_len == 6 && memcmp(data, "online", 6) == 0);
+        bool offline = (data_len == 7 && memcmp(data, "offline", 7) == 0);
+        if (online || offline) {
+            plant_data_set_controller_online(online);
+        } else {
+            ESP_LOGW(TAG, "Unknown controller availability payload");
+        }
         return;
     }
 
@@ -608,6 +687,9 @@ void mqtt_handle_incoming(const char *topic, int topic_len,
     } else if (strncmp(topic_buf, MQTT_TOPIC_POWER_PREFIX,
                        strlen(MQTT_TOPIC_POWER_PREFIX)) == 0) {
         parse_power(json, topic_buf + strlen(MQTT_TOPIC_POWER_PREFIX));   // KWS-306L lp/hp
+    } else if (strncmp(topic_buf, MQTT_TOPIC_CONFIG_PREFIX,
+                       strlen(MQTT_TOPIC_CONFIG_PREFIX)) == 0) {
+        parse_config(json, topic_buf + strlen(MQTT_TOPIC_CONFIG_PREFIX)); // Подтверждённые уставки
     } else if (strcmp(topic_buf, MQTT_TOPIC_TELEMETRY) == 0) {
         parse_telemetry(json);                                      // Телеметрия
     } else if (strcmp(topic_buf, MQTT_TOPIC_DOSER) == 0) {

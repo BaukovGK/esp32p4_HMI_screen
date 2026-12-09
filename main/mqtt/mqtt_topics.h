@@ -49,6 +49,9 @@
  */
 #define MQTT_TOPIC_POWER_PREFIX     "ro_plant/status/power/"
 
+/** Подтверждённые контроллером настройки (+ pressure/doser/washing/timeouts) */
+#define MQTT_TOPIC_CONFIG_PREFIX    "ro_plant/status/config/"
+
 /** Расчетная телеметрия: filter_dp, stage1_feed, recovery, selectivity */
 #define MQTT_TOPIC_TELEMETRY        "ro_plant/status/telemetry"
 
@@ -74,6 +77,12 @@
 
 /** Команда управления нагревателем: {"on": true/false} */
 #define MQTT_TOPIC_CMD_HEATER       "ro_plant/command/heater"
+
+/** Глушение звуковой сигнализации до следующего изменения аварий */
+#define MQTT_TOPIC_CMD_SILENCE      "ro_plant/command/silence"
+
+/** Запрос полного снимка состояния/настроек/активных аварий (пустой payload) */
+#define MQTT_TOPIC_CMD_SYNC         "ro_plant/command/sync"
 
 /* Топики настроек/уставок (publish от HMI) */
 

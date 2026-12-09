@@ -147,3 +147,13 @@ const char *lang_str(str_id_t id)
     const char *s = tbl[id];
     return s ? s : "???";
 }
+
+extern const char *lang_en_alarm_text(const char *code);
+extern const char *lang_ru_alarm_text(const char *code);
+
+const char *lang_alarm_text(const char *code)
+{
+    if (!code) return "";
+    return (lang_get() == LANG_EN) ? lang_en_alarm_text(code)
+                                   : lang_ru_alarm_text(code);
+}

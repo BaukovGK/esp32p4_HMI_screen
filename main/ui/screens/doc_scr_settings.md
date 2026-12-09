@@ -1,127 +1,53 @@
 # Экран "Настройки" (scr_settings)
 
 ## Файлы
-- `main/ui/screens/scr_settings.h` -- заголовок (API)
-- `main/ui/screens/scr_settings.c` -- реализация
+- `main/ui/screens/scr_settings.h` — API экрана.
+- `main/ui/screens/scr_settings.c` — редактирование и применение уставок.
 
 ## Назначение
-Редактирование уставок установки обратного осмоса.
-Оператор выбирает текстовое поле касанием, вводит значение с экранной клавиатуры
-и нажимает "Применить" для отправки уставок на контроллер ESP32-S3 по MQTT.
+Экран позволяет редактировать все секции настроек ESP32-S3: `pressure`, `doser`, `washing`, `timeouts`. Применение подтверждается не отправкой команды, а retained-снимком `ro_plant/status/config/<section>` от контроллера.
 
-## Компоновка экрана (1280 x 700 px)
+## Компоновка (1280×692)
 
-```
-+--------------------------------------------------+------------------+
-|  [Давление] [Дозатор] [Промывка] [Таймауты]     |                  |
-|                                                   |  [7] [8] [9] [Del]
-|  P1 max (bar)        [__12.00__]                 |  [4] [5] [6] [AC]|
-|  P3 max (bar)        [__15.00__]                 |  [1] [2] [3] [.] |
-|  P4 max (bar)        [___6.00__]                 |  [   0   ] [ OK ]|
-|  Filter dP warn (bar)[___0.50__]                 |                  |
-|                                                   |                  |
-|  [Применить]                                      |                  |
-|                                                   |                  |
-|  800 px                                           |  420 px          |
-+--------------------------------------------------+------------------+
-```
+Слева — шесть категорий: Давление, Дозатор, Промывка, Таймауты, Сеть, О системе. Справа — заголовок и badge состояния, прокручиваемые поля, Save/Cancel и numeric keypad.
 
-## Иерархия виджетов
+Поля:
 
-```
-cont (1280x700, COLOR_BG_DARK)
-  +-- tabview (800x700, слева)
-  |     +-- tab_bar (кнопки вкладок)
-  |     +-- tab "Давление" (FLEX_COLUMN)
-  |     |     +-- field: "P1 max (bar)" + ta_p1_max
-  |     |     +-- field: "P3 max (bar)" + ta_p3_max
-  |     |     +-- field: "P4 max (bar)" + ta_p4_max
-  |     |     +-- field: "Filter dP warn (bar)" + ta_filter_dp_warn
-  |     |     +-- btn "Применить" -> evt_apply_pressure
-  |     +-- tab "Дозатор" (FLEX_COLUMN)
-  |     |     +-- field: "Run time (min)" + ta_run_time
-  |     |     +-- field: "Cycle time (min)" + ta_cycle_time
-  |     |     +-- btn "Применить" -> evt_apply_doser
-  |     +-- tab "Промывка" (FLEX_COLUMN)
-  |     |     +-- field: "Target temp" + ta_target_temp
-  |     |     +-- field: "Max temp" + ta_max_temp
-  |     |     +-- field: "Overshoot" + ta_overshoot
-  |     |     +-- field: "Hysteresis" + ta_hysteresis
-  |     |     +-- field: "Heat timeout (min)" + ta_heat_timeout
-  |     |     +-- field: "Supply time (min)" + ta_supply_time
-  |     |     +-- field: "Drain time (min)" + ta_drain_time
-  |     |     +-- btn "Применить" -> evt_apply_washing
-  |     +-- tab "Таймауты" (FLEX_COLUMN)
-  |           +-- field: "Pump confirm (ms)" + ta_pump_confirm
-  |           +-- field: "Pump ramp (ms)" + ta_pump_ramp
-  |           +-- btn "Применить" -> evt_apply_timeouts
-  +-- numpad (420x390, x=830, y=150)
-        +-- btn "7".."9", "Del"
-        +-- btn "4".."6", "AC"
-        +-- btn "1".."3", "."
-        +-- btn "0" (double-wide), "OK" (double-wide)
-```
+- Давление: `p1_max`, `p3_max`, `p4_max`, `filter_dp_warn`.
+- Дозатор: `run_time_min`, `cycle_time_min`.
+- Промывка: `target_temp_C`, `max_temp_C`, `t_overshoot_C`, `hysteresis_C`, `heat_timeout_min`, `supply_time_min`, `drain_time_min`.
+- Таймауты: `pump_confirm_ms`, `pump_ramp_ms`, `step_timeout_s`.
+- Сеть: фактический `CONFIG_MQTT_BROKER_URI`, client ID на основе MAC, DHCP, RS-485 на S3.
+- О системе: версии HMI/LVGL; отсутствующие сведения отображаются как «—».
 
-## Функции
+## Состояние применения
 
-| Функция | Описание |
-|---|---|
-| `scr_settings_create(parent)` | Создаёт вкладки + numpad |
-| `scr_settings_update(cont, data)` | Заполняет пустые поля из кэша уставок |
-| `make_field(parent, label, init)` | Строка: подпись + textarea |
-| `make_apply_btn(tab, cb, ud)` | Кнопка "Применить" |
-| `read_ta_float(ta)` / `read_ta_int(ta)` | Чтение значения из textarea |
-| `ta_select_cb(e)` | Подсветка выбранного поля для numpad |
-| `evt_apply_pressure(e)` | Отправка уставок давления по MQTT |
-| `evt_apply_doser(e)` | Отправка уставок дозатора |
-| `evt_apply_washing(e)` | Отправка уставок промывки |
-| `evt_apply_timeouts(e)` | Отправка уставок таймаутов |
-| `create_numpad(parent, x, y)` | Построение цифровой клавиатуры |
-| `numpad_digit_cb` / `numpad_del_cb` / `numpad_ac_cb` / `numpad_enter_cb` | Обработчики кнопок numpad |
+Для каждой секции используется автомат `idle → pending → confirmed | error`:
 
-## Источники данных (plant_data_t)
+1. Save сначала проверяет связь и все значения.
+2. `plant_data_settings_begin()` устанавливает `settings_pending` до publish, чтобы не было гонки с быстрым ack.
+3. Вызывается соответствующий `mqtt_publish_settings_*()`. При ошибке устанавливается `settings_error`.
+4. Только `ro_plant/status/config/<section>` подтверждает применение и вызывает `plant_data_settings_confirm()` + сохранение в NVS.
+- Timeout ожидания: 10 с, затем `settings_error`.
+- Cancel восстанавливает последний авторитетный снимок.
+- Поле, которое редактируется, не перезаписывается внешними обновлениями. После Save форма обновляется фактически принятыми значениями, включая clamp/default контроллера.
 
-Уставки загружаются один раз (при пустом текстовом поле) из кэша:
+## Диапазоны
 
-| Поле plant_data_t | Textarea | Ед.изм. |
-|---|---|---|
-| `set_pressure.p1_max` | ta_p1_max | bar |
-| `set_pressure.p3_max` | ta_p3_max | bar |
-| `set_pressure.p4_max` | ta_p4_max | bar |
-| `set_pressure.filter_dp_warn` | ta_filter_dp_warn | bar |
-| `set_doser.run_time_min` | ta_run_time | мин |
-| `set_doser.cycle_time_min` | ta_cycle_time | мин |
-| `set_washing.target_temp_C` | ta_target_temp | C |
-| `set_washing.max_temp_C` | ta_max_temp | C |
-| `set_washing.t_overshoot_C` | ta_overshoot | C |
-| `set_washing.hysteresis_C` | ta_hysteresis | C |
-| `set_washing.heat_timeout_min` | ta_heat_timeout | мин |
-| `set_washing.supply_time_min` | ta_supply_time | мин |
-| `set_washing.drain_time_min` | ta_drain_time | мин |
-| `set_timeouts.pump_confirm_ms` | ta_pump_confirm | мс |
-| `set_timeouts.pump_ramp_ms` | ta_pump_ramp | мс |
+Диапазоны совпадают с `config_manager.c`:
 
-## Взаимодействие пользователя
+- P1 1–10, P3 10–60, P4 2–20 bar; filter ΔP 0.5–3.0 bar.
+- Doser run 1–60, cycle 10–1440 мин, обязательно run < cycle.
+- Washing target 20–40, max 25–50, overshoot 30–60, hysteresis 0.5–10 °C; heat/supply 5–120, drain 1–60 мин.
+- Pump confirm 1000–10000, ramp 5000–30000 мс; AUTO step 10–600 с.
 
-1. Оператор переключает вкладку (касание заголовка)
-2. Касается текстового поля -- оно подсвечивается зелёной рамкой
-3. Вводит значение с numpad (цифры, точка, Del, AC)
-4. Нажимает OK для завершения ввода
-5. Нажимает "Применить" -- данные отправляются по MQTT
+## Код
 
-| Кнопка "Применить" | Функция MQTT |
-|---|---|
-| Давление | `mqtt_publish_settings_pressure(&s)` |
-| Дозатор | `mqtt_publish_settings_doser(&s)` |
-| Промывка | `mqtt_publish_settings_washing(&s)` |
-| Таймауты | `mqtt_publish_settings_timeouts(&s)` |
+- `FIELD_DEFS[]` — названия, подсказки и диапазоны 16 полей.
+- `validate_category()` — чтение и проверка всех полей категории.
+- `evt_save()` — валидация, pending и публикация.
+- `evt_cancel()` — восстановление авторитетных значений.
+- `refresh_fields()` — обновление полей, кроме редактируемых.
+- `scr_settings_update()` — ack timeout и badge `Ожидание подтверждения…` / `Применено` / `Ошибка применения`.
 
-## Механизм обновления
-- `scr_settings_update()` вызывается периодически, но только для загрузки начальных значений
-- Если textarea уже содержит текст (strlen > 0), значение НЕ перезаписывается
-- Это предотвращает потерю пользовательского ввода
-
-## Зависимости
-- `ui_theme.h`, `ui_common.h`, `ui_events.h`, `ui_fonts.h`, `lang.h`
-- `mqtt_app.h` -- `mqtt_publish_settings_*()`
-- `plant_data.h` -- settings_pressure_t, settings_doser_t, settings_washing_t, settings_timeouts_t
+Локальная отправка команды применением не считается. NVS HMI — offline-кэш до получения авторитетного config snapshot.

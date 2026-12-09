@@ -59,6 +59,8 @@ _Static_assert(sizeof(((diagnostics_t *)NULL)->modbus_errors) / sizeof(uint32_t)
                "modbus_errors array size must match DIAG_MAX_MB_DEVICES");
 _Static_assert(sizeof(((diagnostics_t *)NULL)->modbus_online) / sizeof(bool) == DIAG_MAX_MB_DEVICES,
                "modbus_online array size must match DIAG_MAX_MB_DEVICES");
+_Static_assert(sizeof(((diagnostics_t *)NULL)->modbus_addr) == DIAG_MAX_MB_DEVICES,
+               "modbus_addr array size must match DIAG_MAX_MB_DEVICES");
 
 /**
  * Загрузка уставок из NVS. Если ключ отсутствует — значение остаётся по умолчанию.
@@ -149,7 +151,7 @@ void plant_data_init(void)
         .supply_time_min = 20, .drain_time_min = 5
     };
     s_data.set_timeouts = (settings_timeouts_t){
-        .pump_confirm_ms = 3000, .pump_ramp_ms = 15000
+        .pump_confirm_ms = 3000, .pump_ramp_ms = 15000, .step_timeout_s = 60
     };
 
     // Перезапись значениями из NVS (если были сохранены ранее)
@@ -392,6 +394,10 @@ void plant_data_set_mqtt_status(bool connected)
         return;
     }
     s_data.mqtt_connected = connected;
+    if (!connected) {
+        s_data.controller_online = false;
+        s_data.dirty_flags |= DIRTY_CONTROLLER;
+    }
     s_data.dirty_flags |= DIRTY_STATE;
     xSemaphoreGive(s_mutex);
 }
@@ -450,6 +456,36 @@ static power_meter_data_t pump_get_copy(int idx)
 
 power_meter_data_t plant_data_get_power_lp(void) { return pump_get_copy(0); }
 power_meter_data_t plant_data_get_power_hp(void) { return pump_get_copy(1); }
+
+/* ---- Состояние применения уставок ---- */
+
+void plant_data_settings_begin(uint32_t section_mask)
+{
+    if (!plant_data_try_lock()) return;
+    s_data.settings_pending |= section_mask & SETTINGS_ALL;
+    s_data.settings_error &= ~(section_mask & SETTINGS_ALL);
+    s_data.settings_pending_since_ms = esp_timer_get_time() / 1000LL;
+    s_data.dirty_flags |= DIRTY_SETTINGS;
+    xSemaphoreGive(s_mutex);
+}
+
+void plant_data_settings_confirm(uint32_t section_mask)
+{
+    if (!plant_data_try_lock()) return;
+    s_data.settings_pending &= ~(section_mask & SETTINGS_ALL);
+    s_data.settings_error &= ~(section_mask & SETTINGS_ALL);
+    s_data.dirty_flags |= DIRTY_SETTINGS;
+    xSemaphoreGive(s_mutex);
+}
+
+void plant_data_settings_error(uint32_t section_mask)
+{
+    if (!plant_data_try_lock()) return;
+    s_data.settings_pending &= ~(section_mask & SETTINGS_ALL);
+    s_data.settings_error |= section_mask & SETTINGS_ALL;
+    s_data.dirty_flags |= DIRTY_SETTINGS;
+    xSemaphoreGive(s_mutex);
+}
 
 /* ---- Сохранение уставок в NVS ---- */
 /*

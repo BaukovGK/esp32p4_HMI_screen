@@ -1,806 +1,793 @@
 /**
  * @file scr_mnemonic.c
- * @brief Мнемосхема -- главный экран P&ID-схемы процесса обратного осмоса.
+ * @brief Главный экран — мнемосхема установки RO.
  *
- * Технологический поток (слева направо):
- *   Исходная ёмкость -> Подающий насос -> Насос 1й ступени -> [Мембрана 1] ->
- *   Промежуточная ёмкость -> Насос 2й ступени -> [Мембрана 2] -> Ёмкость пермеата
+ * Полностью переработан на базе новых виджетов (фаза 2 LVGL_PLAN):
+ *   ui_tank, ui_pump, ui_filter, ui_membrane, ui_sensor, ui_pipe.
  *
- * Экран содержит:
- *   - Три ёмкости с анимацией уровня (по дискретным входам DI)
- *   - Три насоса + нагреватель + дозатор (индикаторы-круги)
- *   - Две мембраны с трубопроводами концентрата/рецикла
- *   - Выноски датчиков: P1-P4 (давление), T (температура), Q1-Q4 (расход), σ1-σ3 (электропроводность)
- *   - Панель телеметрии (степень извлечения, перепад на фильтре)
- *   - Метка текущего состояния (IDLE/AUTO/WASHING/MANUAL/FAULT)
- *   - 5 кнопок управления: СТАРТ, СТОП, РУЧНОЙ, ПРОМЫВКА, СБРОС АВАРИИ
+ * Координаты — прямой порт из proto/index.html (SVG viewBox 0 30 900 530).
+ * Конвертация в физические пиксели через MNEMO_PX(svg). Y-координаты SVG
+ * сдвигаются на -30 (учёт viewBox y-offset), см. SY ниже.
  *
- * Область содержимого: 1280 x 700 px.
+ * Layout:
+ *   ROW 1 (svg y=210): Исходная → Преднагн → ◇Фильтр → 1-я ст → Мембр.1 → дренаж
+ *   ROW 2 (svg y=350): Чистая ← Мембр.2 ← 2-я ст ← Промеж
+ *   Recycle 1 — концентрат мембр.1 (top-center) → перед 1-й ст
+ *   Recycle 2 — концентрат мембр.2 (bottom-center) → перед 2-й ст
+ *   Дозатор реагента → точка врезки (435, 210) ПОСЛЕ фильтра
+ *
+ * Widgets-context (mnemonic_widgets_t) хранится в user_data root'а
+ * для последующих updates из scr_mnemonic_update().
  */
-
 #include "scr_mnemonic.h"
-#include "ui_theme.h"
-#include "ui_common.h"
-#include "ui_events.h"    // обработчики кнопок (MQTT-команды)
+#include "ui_tokens.h"
 #include "ui_fonts.h"
-#include "lang.h"         // мультиязычные строки
-#include <stdio.h>
+#include "ui_tank.h"
+#include "ui_pump.h"
+#include "ui_filter.h"
+#include "ui_membrane.h"
+#include "ui_sensor.h"
+#include "ui_pipe.h"
+#include "ui_sensor_modal.h"
+#include "ui_equipment_modal.h"
+#include "ui_events.h"
+#include "lang.h"
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 
-/* DI/DO bitmask defines are in plant_data.h (included via scr_mnemonic.h) */
+/* ─── coord helpers ─────────────────────────────────────────────────
+ * SX / SY — конвертеры SVG-координат прототипа в физические пиксели.
+ * Прототип использует viewBox "0 30 900 530" — вычитаем 30 из y. */
+#define SX(svg_x) MNEMO_PX(svg_x)
+#define SY(svg_y) MNEMO_PX((svg_y) - 30)
 
-/* ---- Константы разметки схемы ---- */
+/* ─── layout главного экрана ───────────────────────────────────────
+ * Сетка: [мнемо] [right panel 320] с padding 12 и gap 12.
+ *   inner_w = 1280 - 24 = 1256
+ *   left_area_w = 1256 - 12 - 320 = 924
+ *   left_area_h = 692 - 24 = 668
+ *   canvas (MNEMO_PX_W × MNEMO_PX_H = 900×530) центрируется в left area. */
+#define PAGE_PAD       12
+#define COL_GAP        12
+#define RIGHT_PANEL_W  320
+#define LEFT_AREA_W    (UI_SCREEN_W - 2 * PAGE_PAD - COL_GAP - RIGHT_PANEL_W)
+#define LEFT_AREA_H    (UI_CONTENT_H - 2 * PAGE_PAD)
+#define RIGHT_PANEL_X  (PAGE_PAD + LEFT_AREA_W + COL_GAP)
+#define RIGHT_PANEL_Y  PAGE_PAD
+#define RIGHT_PANEL_H  LEFT_AREA_H
 
-#define PIPE_Y 250   // Осевая линия горизонтальных трубопроводов (px)
-#define TANK_TOP 115 // Верхний край прямоугольников ёмкостей
-#define TANK_W 80    // Ширина ёмкости
-#define TANK_H 220   // Высота ёмкости
-#define PUMP_D 60    // Диаметр круга-индикатора насоса
-#define MEMB_W 100   // Ширина блока мембраны
-#define MEMB_H 80    // Высота блока мембраны
+/* ─── widgets context ─────────────────────────────────────────────── */
 
-/* X-координаты элементов процесса (слева направо, заполняя 1280 px) */
-#define X_SRC 15   // Исходная ёмкость
-#define X_FEED 210 // Подающий насос
-#define X_STG1 355 // Насос 1й ступени
-#define X_M1 500   // Мембрана 1
-#define X_INT 655  // Промежуточная ёмкость
-#define X_STG2 850 // Насос 2й ступени
-#define X_M2 995   // Мембрана 2
-#define X_CLN 1150 // Ёмкость чистой воды (правый край ~1260)
-
-/* Отрисовка трубопроводов */
-#define PIPE_THICK 14                            // Толщина основного трубопровода
-#define PIPE_COLOR       lv_color_hex(0x4A6A8A)  // Цвет основного трубопровода
-#define PIPE_BORDER_CLR  lv_color_hex(0x3A5270)  // Цвет обводки трубопровода
-#define PIPE_RECYCLE_THICK 8                     // Толщина линий концентрата/рецикла
-#define PIPE_RECYCLE_CLR lv_color_hex(0x055BB0)  // Цвет линий рецикла
-
-/* Выноска датчика (callout box) */
-#define SBOX_H 30 // Высота выноски
-
-/* ---- Хранилище виджетов (сохраняется в user_data корневого контейнера) ---- */
-
-typedef struct
-{
-    /* Ёмкости: рамка + прямоугольник заполнения внутри */
-    lv_obj_t *tank_source;       // Исходная ёмкость (рамка)
-    lv_obj_t *tank_source_fill;  // Индикатор уровня исходной ёмкости
-    lv_obj_t *tank_interm;       // Промежуточная ёмкость (рамка)
-    lv_obj_t *tank_interm_fill;  // Индикатор уровня промежуточной
-    lv_obj_t *tank_permeate;     // Ёмкость пермеата (рамка)
-    lv_obj_t *tank_permeate_fill;// Индикатор уровня пермеата
-
-    /* Индикаторы оборудования (круги) */
-    lv_obj_t *ind_pump1;   // Подающий насос
-    lv_obj_t *ind_pump2;   // Насос 1й ступени
-    lv_obj_t *ind_pump3;   // Насос 2й ступени
-    lv_obj_t *ind_heater;  // Нагреватель
-    lv_obj_t *ind_doser;   // Дозатор
-
-    /* Метки значений датчиков */
-    lv_obj_t *lbl_p[4];   // Давление P1..P4 (bar)
-    lv_obj_t *lbl_t;       // Температура T (C)
-    lv_obj_t *lbl_q[4];   // Расход Q1..Q4 (m3/h)
-    lv_obj_t *lbl_s[3];   // Электропроводность S1..S3 (uS/cm)
-
-    /* Телеметрия */
-    lv_obj_t *lbl_recovery;  // Степень извлечения системы (%)
-    lv_obj_t *lbl_filter_dp; // Перепад давления на фильтре (bar)
-
-    /* Метка текущего режима / состояния */
-    lv_obj_t *lbl_state;
-
-    /* Кнопки управления */
-    lv_obj_t *btn_start;   // СТАРТ АВТО -> ui_evt_start_auto -> MQTT cmd/start_auto
-    lv_obj_t *btn_stop;    // СТОП -> ui_evt_stop -> MQTT cmd/stop
-    lv_obj_t *btn_manual;  // РУЧНОЙ -> ui_evt_set_manual -> MQTT cmd/manual
-    lv_obj_t *btn_washing; // ПРОМЫВКА -> ui_evt_start_washing -> MQTT cmd/start_wash
-    lv_obj_t *btn_reset;   // СБРОС АВАРИИ -> ui_evt_reset_fault -> MQTT cmd/reset
+typedef struct {
+    /* Tanks */
+    lv_obj_t *tank_feed;
+    lv_obj_t *tank_inter;
+    lv_obj_t *tank_prod;
+    /* Pumps */
+    lv_obj_t *pump_pre;
+    lv_obj_t *pump_st1;
+    lv_obj_t *pump_st2;
+    /* Sensors */
+    lv_obj_t *s_p1, *s_p2, *s_p3, *s_p4;
+    lv_obj_t *s_q1, *s_q2, *s_q3, *s_q4;
+    lv_obj_t *s_sigma2, *s_sigma3, *s_sigma4;
+    /* KPI cards в правой панели — value labels */
+    lv_obj_t *kpi_p3;       /* давление 1-й ст. (bar) */
+    lv_obj_t *kpi_p4;       /* давление 2-й ст. (bar) */
+    lv_obj_t *kpi_sigma3;   /* проводимость пермеата (μS/cm) */
+    lv_obj_t *kpi_q3;       /* расход пермеата (m³/h) */
+    lv_obj_t *kpi_temp;     /* температура (°C) */
+    lv_obj_t *kpi_sigma1;   /* проводимость питания (μS/cm) */
+    lv_obj_t *btn_reset_fault;
 } mnemonic_widgets_t;
 
-/* ---- Вспомогательные функции построения виджетов ---- */
-
-/**
- * Создаёт виджет ёмкости: прямоугольная рамка + внутренний индикатор заполнения.
- * Уровень растёт снизу вверх. Подпись рисуется под ёмкостью.
- * @param fill_out  [out] указатель на объект-заполнитель для обновления высоты
- * @return рамка ёмкости (lv_obj)
- */
-static lv_obj_t *make_tank(lv_obj_t *parent, int32_t x, int32_t y,
-                           int32_t w, int32_t h, const char *title,
-                           lv_obj_t **fill_out)
+static void widgets_free_cb(lv_event_t *e)
 {
-    /* Outer rectangle (border only) */
-    lv_obj_t *frame = lv_obj_create(parent);
-    lv_obj_remove_style_all(frame);
-    lv_obj_set_size(frame, w, h);
-    lv_obj_set_pos(frame, x, y);
-    lv_obj_set_style_border_color(frame, COLOR_ACCENT, 0);
-    lv_obj_set_style_border_width(frame, 2, 0);
-    lv_obj_set_style_border_opa(frame, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_opa(frame, LV_OPA_20, 0);
-    lv_obj_set_style_bg_color(frame, COLOR_BG_WIDGET, 0);
-    lv_obj_set_style_radius(frame, 4, 0);
-    lv_obj_set_style_pad_all(frame, 0, 0);
-    lv_obj_remove_flag(frame, LV_OBJ_FLAG_SCROLLABLE);
-
-    /* Fill indicator (grows from bottom) */
-    lv_obj_t *fill = lv_obj_create(frame);
-    lv_obj_remove_style_all(fill);
-    lv_obj_set_size(fill, w - 4, 0);
-    lv_obj_set_align(fill, LV_ALIGN_BOTTOM_MID);
-    lv_obj_set_style_bg_color(fill, COLOR_ACCENT, 0);
-    lv_obj_set_style_bg_opa(fill, LV_OPA_60, 0);
-    lv_obj_set_style_radius(fill, 2, 0);
-    lv_obj_remove_flag(fill, LV_OBJ_FLAG_SCROLLABLE);
-    *fill_out = fill;
-
-    /* Title label below tank */
-    lv_obj_t *lbl = lv_label_create(parent);
-    lv_label_set_text(lbl, title);
-    lv_obj_set_style_text_color(lbl, COLOR_TEXT_SECONDARY, 0);
-    lv_obj_set_style_text_font(lbl, UI_FONT_14, 0);
-    lv_obj_set_pos(lbl, x, y + h + 4);
-
-    return frame;
+    mnemonic_widgets_t *w = lv_event_get_user_data(e);
+    if (w) lv_free(w);
 }
 
-/**
- * Создаёт круглый индикатор оборудования (насос, нагреватель, дозатор).
- * Цвет фона меняется в scr_mnemonic_update в зависимости от DO/DI/fault.
- * Подпись рисуется под кругом.
- */
-static lv_obj_t *make_indicator(lv_obj_t *parent, int32_t x, int32_t y,
-                                int32_t diameter, const char *title)
+/* ─── helpers ─────────────────────────────────────────────────────── */
+
+static void fmt_value(char *buf, size_t bufsz, float v, int decimals)
 {
-    lv_obj_t *circle = lv_obj_create(parent);
-    lv_obj_remove_style_all(circle);
-    lv_obj_set_size(circle, diameter, diameter);
-    lv_obj_set_pos(circle, x, y);
-    lv_obj_set_style_radius(circle, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(circle, COLOR_PUMP_OFF, 0);
-    lv_obj_set_style_bg_opa(circle, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(circle, COLOR_TEXT_SECONDARY, 0);
-    lv_obj_set_style_border_width(circle, 2, 0);
-    lv_obj_remove_flag(circle, LV_OBJ_FLAG_SCROLLABLE);
-
-    /* Title label below */
-    lv_obj_t *lbl = lv_label_create(parent);
-    lv_label_set_text(lbl, title);
-    lv_obj_set_style_text_color(lbl, COLOR_TEXT_SECONDARY, 0);
-    lv_obj_set_style_text_font(lbl, UI_FONT_12, 0);
-    lv_obj_set_pos(lbl, x, y + diameter + 2);
-
-    return circle;
-}
-
-/** Горизонтальный основной трубопровод на осевой линии PIPE_Y. */
-static void make_pipe(lv_obj_t *parent, int32_t x, int32_t length)
-{
-    lv_obj_t *pipe = lv_obj_create(parent);
-    lv_obj_remove_style_all(pipe);
-    lv_obj_set_size(pipe, length, PIPE_THICK);
-    lv_obj_set_pos(pipe, x, PIPE_Y - PIPE_THICK / 2);
-    lv_obj_set_style_bg_color(pipe, PIPE_COLOR, 0);
-    lv_obj_set_style_bg_opa(pipe, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(pipe, PIPE_BORDER_CLR, 0);
-    lv_obj_set_style_border_width(pipe, 1, 0);
-    lv_obj_set_style_radius(pipe, 3, 0);
-    lv_obj_remove_flag(pipe, LV_OBJ_FLAG_SCROLLABLE);
-}
-
-/** Вертикальный основной трубопровод (cx -- центр по X). */
-static void make_pipe_v(lv_obj_t *parent, int32_t cx, int32_t y,
-                        int32_t height)
-{
-    lv_obj_t *pipe = lv_obj_create(parent);
-    lv_obj_remove_style_all(pipe);
-    lv_obj_set_size(pipe, PIPE_THICK, height);
-    lv_obj_set_pos(pipe, cx - PIPE_THICK / 2, y);
-    lv_obj_set_style_bg_color(pipe, PIPE_COLOR, 0);
-    lv_obj_set_style_bg_opa(pipe, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(pipe, PIPE_BORDER_CLR, 0);
-    lv_obj_set_style_border_width(pipe, 1, 0);
-    lv_obj_set_style_radius(pipe, 3, 0);
-    lv_obj_remove_flag(pipe, LV_OBJ_FLAG_SCROLLABLE);
-}
-
-/** Тонкий трубопровод для линий концентрата / рецикла (горизонтальный или вертикальный). */
-static void make_pipe_thin(lv_obj_t *parent, int32_t x, int32_t y,
-                           int32_t w, int32_t h)
-{
-    lv_obj_t *pipe = lv_obj_create(parent);
-    lv_obj_remove_style_all(pipe);
-    lv_obj_set_size(pipe, w, h);
-    lv_obj_set_pos(pipe, x, y);
-    lv_obj_set_style_bg_color(pipe, PIPE_RECYCLE_CLR, 0);
-    lv_obj_set_style_bg_opa(pipe, LV_OPA_70, 0);
-    lv_obj_set_style_radius(pipe, 2, 0);
-    lv_obj_remove_flag(pipe, LV_OBJ_FLAG_SCROLLABLE);
-}
-
-/** Создаёт блок мембраны (прямоугольник с названием внутри и подписью снизу). */
-static void make_membrane(lv_obj_t *parent, int32_t x,
-                          const char *short_name, const char *title)
-{
-    int32_t my = PIPE_Y - MEMB_H / 2;
-
-    lv_obj_t *memb = lv_obj_create(parent);
-    lv_obj_remove_style_all(memb);
-    lv_obj_set_size(memb, MEMB_W, MEMB_H);
-    lv_obj_set_pos(memb, x, my);
-    lv_obj_set_style_bg_color(memb, lv_color_hex(0x1A3A5C), 0);
-    lv_obj_set_style_bg_opa(memb, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(memb, COLOR_ACCENT, 0);
-    lv_obj_set_style_border_width(memb, 2, 0);
-    lv_obj_set_style_radius(memb, 6, 0);
-    lv_obj_remove_flag(memb, LV_OBJ_FLAG_SCROLLABLE);
-
-    lv_obj_t *lbl = lv_label_create(memb);
-    lv_label_set_text(lbl, short_name);
-    lv_obj_set_style_text_color(lbl, COLOR_ACCENT, 0);
-    lv_obj_set_style_text_font(lbl, UI_FONT_18, 0);
-    lv_obj_center(lbl);
-
-    lv_obj_t *tlbl = lv_label_create(parent);
-    lv_label_set_text(tlbl, title);
-    lv_obj_set_pos(tlbl, x, my + MEMB_H + 4);
-    lv_obj_set_style_text_color(tlbl, COLOR_TEXT_SECONDARY, 0);
-    lv_obj_set_style_text_font(tlbl, UI_FONT_12, 0);
-}
-
-/**
- * Создаёт выноску датчика -- прямоугольник с текстом и линией-выноской к трубопроводу.
- *
- *  bx, by   -- левый верхний угол рамки выноски
- *  pipe_x   -- координата X, где линия-выноска касается основного трубопровода
- *  text     -- начальный текст метки (например "P1: ---")
- *
- * Возвращает lv_label внутри рамки (для обновления значения).
- */
-static lv_obj_t *make_sensor_box(lv_obj_t *parent, int32_t bx, int32_t by,
-                                 int32_t pipe_x, const char *text)
-{
-    /* Bordered callout box */
-    lv_obj_t *box = lv_obj_create(parent);
-    lv_obj_remove_style_all(box);
-    lv_obj_set_size(box, LV_SIZE_CONTENT, SBOX_H);
-    lv_obj_set_pos(box, bx, by);
-    lv_obj_set_style_bg_color(box, COLOR_BG_PANEL, 0);
-    lv_obj_set_style_bg_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_border_color(box, COLOR_ACCENT, 0);
-    lv_obj_set_style_border_width(box, 1, 0);
-    lv_obj_set_style_border_opa(box, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(box, 4, 0);
-    lv_obj_set_style_pad_hor(box, 8, 0);
-    lv_obj_set_style_pad_ver(box, 5, 0);
-    lv_obj_remove_flag(box, LV_OBJ_FLAG_SCROLLABLE);
-
-    /* Value label */
-    lv_obj_t *lbl = lv_label_create(box);
-    lv_label_set_text(lbl, text);
-    lv_obj_set_style_text_color(lbl, COLOR_TEXT_VALUE, 0);
-    lv_obj_set_style_text_font(lbl, UI_FONT_14, 0);
-    lv_obj_center(lbl);
-
-    /* Leader line (thin vertical bar from box edge to pipe) */
-    int32_t ly, lh;
-    if (by + SBOX_H / 2 < PIPE_Y) {
-        /* Box above pipe */
-        ly = by + SBOX_H;
-        lh = (PIPE_Y - PIPE_THICK / 2) - ly;
+    if (isnan(v)) {
+        snprintf(buf, bufsz, "—");
     } else {
-        /* Box below pipe */
-        ly = PIPE_Y + PIPE_THICK / 2;
-        lh = by - ly;
+        snprintf(buf, bufsz, "%.*f", decimals, v);
     }
-    if (lh > 0) {
-        lv_obj_t *leader = lv_obj_create(parent);
-        lv_obj_remove_style_all(leader);
-        lv_obj_set_size(leader, 2, lh);
-        lv_obj_set_pos(leader, pipe_x, ly);
-        lv_obj_set_style_bg_color(leader, COLOR_ACCENT, 0);
-        lv_obj_set_style_bg_opa(leader, LV_OPA_40, 0);
-        lv_obj_remove_flag(leader, LV_OBJ_FLAG_SCROLLABLE);
-        /* Push leader line behind all other objects */
-        lv_obj_move_to_index(leader, 0);
-    }
-
-    return lbl;
 }
 
-/** Создаёт кнопку управления режимом (СТАРТ/СТОП/РУЧНОЙ/ПРОМЫВКА/СБРОС). */
-static lv_obj_t *make_mode_btn(lv_obj_t *parent, int32_t x, int32_t y,
-                               int32_t w, int32_t h,
-                               const char *text, lv_color_t bg,
-                               lv_event_cb_t cb)
+static void update_sensor_value(lv_obj_t *sensor, float v, int decimals)
+{
+    if (!sensor) return;
+    char buf[16];
+    fmt_value(buf, sizeof(buf), v, decimals);
+    ui_sensor_set_value(sensor, buf);
+}
+
+static void update_sensor_health(lv_obj_t *sensor, float value,
+                                 float warn, float alarm, bool valid)
+{
+    if (!sensor) return;
+    ui_sensor_state_t state;
+    if (!valid || isnan(value)) state = UI_SENSOR_OFFLINE;
+    else if (!isnan(alarm) && value >= alarm) state = UI_SENSOR_DANGER;
+    else if (!isnan(warn) && value >= warn) state = UI_SENSOR_WARN;
+    else state = UI_SENSOR_OK;
+    ui_sensor_set_state(sensor, state);
+}
+
+static ui_pump_state_t pump_state_from_io(const plant_data_t *data,
+                                           uint8_t do_mask, uint8_t di_mask)
+{
+    if (data->state == PLANT_STATE_FAULT) return UI_PUMP_ERROR;
+    if (!(data->do_bits & do_mask)) return UI_PUMP_OFF;
+    return (data->di & di_mask) ? UI_PUMP_RUNNING : UI_PUMP_STARTING;
+}
+
+/* Общий callback: клик на любой sensor circle → открыть детальный модал.
+ * Tag и текущее значение приходят из ui_sensor (parsed из value_label). */
+static void on_sensor_click(const char *tag, float value)
+{
+    ui_sensor_modal_show(tag, value);
+}
+
+/* Общий handler для клика на оборудование (filter / pump / membrane).
+ * user_data — string literal с id оборудования ("filter", "pump-pre", etc.). */
+static void on_equipment_click(lv_event_t *e)
+{
+    const char *id = (const char *)lv_event_get_user_data(e);
+    if (id) ui_equipment_modal_show(id);
+}
+
+/* Сделать lv_obj кликабельным + повесить on_equipment_click с id. */
+static void attach_equipment_click(lv_obj_t *obj, const char *id)
+{
+    if (!obj) return;
+    lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(obj, on_equipment_click, LV_EVENT_CLICKED, (void *)id);
+}
+
+/* ─── KPI row helper: "Метка:    Значение [unit]" ─────────────────── */
+static lv_obj_t *create_kpi_row(lv_obj_t *parent, const char *label,
+                                 const char *unit)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *l = lv_label_create(row);
+    lv_label_set_text(l, label);
+    lv_obj_set_style_text_color(l, ui_token_text_secondary(), 0);
+    lv_obj_set_style_text_font(l, UI_FONT_SM, 0);
+
+    /* Значение + unit как inline-сцепка (но реально один label '%v %u' */
+    lv_obj_t *v = lv_label_create(row);
+    char buf[24];
+    snprintf(buf, sizeof(buf), "— %s", unit ? unit : "");
+    lv_label_set_text(v, buf);
+    lv_obj_set_style_text_color(v, ui_token_text_primary(), 0);
+    lv_obj_set_style_text_font(v, UI_FONT_MD, 0);
+    return v;   /* возвращаем value label для последующих обновлений */
+}
+
+/* ─── обновление KPI значения с цветом по состоянию ───────────────── */
+static void update_kpi_value(lv_obj_t *val_label, float v, int decimals,
+                              const char *unit, lv_color_t color)
+{
+    if (!val_label) return;
+    char buf[24];
+    if (isnan(v)) {
+        snprintf(buf, sizeof(buf), "— %s", unit ? unit : "");
+    } else {
+        snprintf(buf, sizeof(buf), "%.*f %s", decimals, v, unit ? unit : "");
+    }
+    lv_label_set_text(val_label, buf);
+    lv_obj_set_style_text_color(val_label, color, 0);
+}
+
+/* Классификация значения по двум порогам (warn, alarm) → цвет. */
+static lv_color_t classify_color(float v, float warn, float alarm)
+{
+    if (isnan(v))     return ui_token_text_muted();
+    if (v >= alarm)   return ui_token_danger();
+    if (v >= warn)    return ui_token_warning();
+    return ui_token_accent();
+}
+
+/* ─── создание Action button ──────────────────────────────────────── */
+static lv_obj_t *create_panel_btn(lv_obj_t *parent, const char *text,
+                                   lv_color_t bg_color, lv_color_t text_color,
+                                   int height, lv_event_cb_t cb)
 {
     lv_obj_t *btn = lv_button_create(parent);
-    lv_obj_set_size(btn, w, h);
-    lv_obj_set_pos(btn, x, y);
-    lv_obj_set_style_bg_color(btn, bg, 0);
-    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_set_size(btn, LV_PCT(100), height);
+    lv_obj_set_style_bg_color(btn, bg_color, 0);
+    lv_obj_set_style_radius(btn, UI_RADIUS_MD, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
+    lv_obj_set_style_border_width(btn, 0, 0);
+    if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, text);
-    lv_obj_set_style_text_color(lbl, COLOR_TEXT_PRIMARY, 0);
-    lv_obj_set_style_text_font(lbl, UI_FONT_16, 0);
+    lv_obj_set_style_text_color(lbl, text_color, 0);
+    lv_obj_set_style_text_font(lbl, UI_FONT_MD, 0);
     lv_obj_center(lbl);
-
-    if (cb)
-    {
-        lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
-    }
     return btn;
 }
 
-/* ---- Создание экрана ---- */
-
-/** Освобождение памяти виджетов при удалении контейнера экрана. */
-static void on_screen_delete(lv_event_t *e)
+/* ─── правая панель: KPI card + Control card ─────────────────────── */
+static void create_right_panel(lv_obj_t *parent, mnemonic_widgets_t *w)
 {
-    lv_obj_t *obj = lv_event_get_target(e);
-    void *ud = lv_obj_get_user_data(obj);
-    if (ud) {
-        lv_free(ud);
-        lv_obj_set_user_data(obj, NULL);
-    }
+    /* Контейнер правой панели — flex column с двумя cards. */
+    lv_obj_t *col = lv_obj_create(parent);
+    lv_obj_set_pos(col, RIGHT_PANEL_X, RIGHT_PANEL_Y);
+    lv_obj_set_size(col, RIGHT_PANEL_W, RIGHT_PANEL_H);
+    lv_obj_set_style_bg_opa(col, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(col, 0, 0);
+    lv_obj_set_style_pad_all(col, 0, 0);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(col, UI_GAP_MD, 0);
+    lv_obj_remove_flag(col, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* ─── KPI card ────────────────────────────────────────────────── */
+    lv_obj_t *kpi_card = lv_obj_create(col);
+    lv_obj_set_size(kpi_card, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(kpi_card, ui_token_bg_card(), 0);
+    lv_obj_set_style_bg_opa(kpi_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(kpi_card, ui_token_border(), 0);
+    lv_obj_set_style_border_width(kpi_card, 1, 0);
+    lv_obj_set_style_radius(kpi_card, UI_RADIUS_LG, 0);
+    lv_obj_set_style_pad_all(kpi_card, UI_GAP_MD, 0);
+    lv_obj_set_flex_flow(kpi_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(kpi_card, UI_GAP_SM, 0);
+    lv_obj_remove_flag(kpi_card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *kpi_title = lv_label_create(kpi_card);
+    lv_label_set_text(kpi_title, "КЛЮЧЕВЫЕ ПОКАЗАТЕЛИ");
+    lv_obj_set_style_text_color(kpi_title, ui_token_text_muted(), 0);
+    lv_obj_set_style_text_font(kpi_title, UI_FONT_XS, 0);
+    lv_obj_set_style_pad_bottom(kpi_title, UI_GAP_XS, 0);
+
+    w->kpi_p3     = create_kpi_row(kpi_card, "P3 (1-я ст.)",      "bar");
+    w->kpi_p4     = create_kpi_row(kpi_card, "P4 (2-я ст.)",      "bar");
+    w->kpi_sigma3 = create_kpi_row(kpi_card, "\xCF\x83" "3 пермеат", "uS/cm");
+    w->kpi_q3     = create_kpi_row(kpi_card, "Q3 пермеат",        "m3/h");
+    w->kpi_temp   = create_kpi_row(kpi_card, "Температура",       "°C");
+    w->kpi_sigma1 = create_kpi_row(kpi_card, "\xCF\x83" "1 питание",  "uS/cm");
+
+    /* ─── Control card ────────────────────────────────────────────── */
+    lv_obj_t *ctrl_card = lv_obj_create(col);
+    lv_obj_set_size(ctrl_card, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_color(ctrl_card, ui_token_bg_card(), 0);
+    lv_obj_set_style_bg_opa(ctrl_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(ctrl_card, ui_token_border(), 0);
+    lv_obj_set_style_border_width(ctrl_card, 1, 0);
+    lv_obj_set_style_radius(ctrl_card, UI_RADIUS_LG, 0);
+    lv_obj_set_style_pad_all(ctrl_card, UI_GAP_MD, 0);
+    lv_obj_set_flex_flow(ctrl_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(ctrl_card, UI_GAP_SM, 0);
+    lv_obj_remove_flag(ctrl_card, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *ctrl_title = lv_label_create(ctrl_card);
+    lv_label_set_text(ctrl_title, "УПРАВЛЕНИЕ");
+    lv_obj_set_style_text_color(ctrl_title, ui_token_text_muted(), 0);
+    lv_obj_set_style_text_font(ctrl_title, UI_FONT_XS, 0);
+    lv_obj_set_style_pad_bottom(ctrl_title, UI_GAP_XS, 0);
+
+    /* Большая зелёная "Пуск AUTO". */
+    create_panel_btn(ctrl_card, "Пуск AUTO",
+                     ui_token_accent(), ui_token_text_inverse(),
+                     60, ui_evt_start_auto);
+
+    /* "Ручной режим" — обычная высота. */
+    create_panel_btn(ctrl_card, "Ручной режим",
+                     ui_token_accent(), ui_token_text_inverse(),
+                     40, ui_evt_set_manual);
+
+    /* Row: Стоп (danger) + Промывка (secondary). */
+    lv_obj_t *row = lv_obj_create(ctrl_card);
+    lv_obj_set_size(row, LV_PCT(100), 40);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_style_pad_column(row, UI_GAP_SM, 0);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *btn_stop = lv_button_create(row);
+    lv_obj_set_size(btn_stop, LV_PCT(48), 40);
+    lv_obj_set_style_bg_color(btn_stop, ui_token_danger(), 0);
+    lv_obj_set_style_radius(btn_stop, UI_RADIUS_MD, 0);
+    lv_obj_set_style_shadow_width(btn_stop, 0, 0);
+    lv_obj_set_style_border_width(btn_stop, 0, 0);
+    lv_obj_add_event_cb(btn_stop, ui_evt_stop, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l_stop = lv_label_create(btn_stop);
+    lv_label_set_text(l_stop, "Стоп");
+    lv_obj_set_style_text_color(l_stop, ui_token_text_inverse(), 0);
+    lv_obj_set_style_text_font(l_stop, UI_FONT_MD, 0);
+    lv_obj_center(l_stop);
+
+    lv_obj_t *btn_wash = lv_button_create(row);
+    lv_obj_set_size(btn_wash, LV_PCT(48), 40);
+    lv_obj_set_style_bg_color(btn_wash, ui_token_bg_mute(), 0);
+    lv_obj_set_style_radius(btn_wash, UI_RADIUS_MD, 0);
+    lv_obj_set_style_shadow_width(btn_wash, 0, 0);
+    lv_obj_set_style_border_color(btn_wash, ui_token_border(), 0);
+    lv_obj_set_style_border_width(btn_wash, 1, 0);
+    lv_obj_add_event_cb(btn_wash, ui_evt_start_washing, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *l_wash = lv_label_create(btn_wash);
+    lv_label_set_text(l_wash, "Промывка");
+    lv_obj_set_style_text_color(l_wash, ui_token_text_primary(), 0);
+    lv_obj_set_style_text_font(l_wash, UI_FONT_MD, 0);
+    lv_obj_center(l_wash);
+
+    create_panel_btn(ctrl_card, lang_str(STR_BTN_SILENCE),
+                     ui_token_bg_mute(), ui_token_text_primary(),
+                     40, ui_evt_silence);
+
+    w->btn_reset_fault = create_panel_btn(ctrl_card, lang_str(STR_BTN_RESET_FAULT),
+                     ui_token_danger(), ui_token_text_inverse(),
+                     40, ui_evt_reset_fault);
+    lv_obj_add_flag(w->btn_reset_fault, LV_OBJ_FLAG_HIDDEN);
 }
 
-/** Создаёт полную мнемосхему: ёмкости, насосы, мембраны, трубопроводы, датчики, кнопки. */
+/* ─── собрать мнемосхему по координатам прототипа ─────────────────── */
+
 lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
 {
-    /* Root container - fills content area */
-    lv_obj_t *cont = lv_obj_create(parent);
-    lv_obj_remove_style_all(cont);
-    lv_obj_set_size(cont, UI_SCREEN_WIDTH, UI_CONTENT_HEIGHT);
-    lv_obj_set_style_bg_color(cont, COLOR_BG_DARK, 0);
-    lv_obj_set_style_bg_opa(cont, LV_OPA_COVER, 0);
-    lv_obj_remove_flag(cont, LV_OBJ_FLAG_SCROLLABLE);
+    /* Корневой контейнер на всю контентную зону. */
+    lv_obj_t *root = lv_obj_create(parent);
+    lv_obj_set_size(root, UI_SCREEN_W, UI_CONTENT_H);
+    lv_obj_set_pos(root, 0, 0);
+    lv_obj_set_style_bg_color(root, ui_token_bg_base(), 0);
+    lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_width(root, 0, 0);
+    lv_obj_set_style_pad_all(root, 0, 0);
+    lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
 
-    mnemonic_widgets_t *w = lv_malloc(sizeof(mnemonic_widgets_t));
-    if (!w) return cont;
-    lv_memzero(w, sizeof(mnemonic_widgets_t));
-    lv_obj_add_event_cb(cont, on_screen_delete, LV_EVENT_DELETE, NULL);
+    /* Внешний card занимает всю left area (как .mnemo-panel в proto).
+     * Внутри — wrapper-canvas 900×530, top-center aligned. SVG-аспект
+     * не позволяет мнемо заполнить высь, поэтому пустое место остаётся
+     * ВНИЗУ внутри card'а (как и в прототипе: preserveAspectRatio
+     * "xMidYMin meet" anchors content to top). */
+    lv_obj_t *mnemo_card = lv_obj_create(root);
+    lv_obj_set_pos(mnemo_card, PAGE_PAD, PAGE_PAD);
+    lv_obj_set_size(mnemo_card, LEFT_AREA_W, LEFT_AREA_H);
+    lv_obj_set_style_bg_color(mnemo_card, ui_token_bg_card(), 0);
+    lv_obj_set_style_bg_opa(mnemo_card, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(mnemo_card, ui_token_border(), 0);
+    lv_obj_set_style_border_width(mnemo_card, 1, 0);
+    lv_obj_set_style_radius(mnemo_card, UI_RADIUS_LG, 0);
+    lv_obj_set_style_pad_all(mnemo_card, 0, 0);
+    lv_obj_remove_flag(mnemo_card, LV_OBJ_FLAG_SCROLLABLE);
 
-    /*
-     * ============================================================
-     *  PROCESS SCHEMA  (y = 15 .. 280)
-     *
-     *  [Source] → (Feed) → (Stage1) → |M1| → [Interm] → (Stage2) → |M2| → [Clean]
-     * ============================================================
-     */
+    /* Inner wrapper для мнемо-контента — точно 900×530, top-center
+     * внутри card'а. Все widgets ниже (pipes, tanks, pumps, sensors)
+     * используют его как parent и работают в локальных координатах
+     * через SX/SY (которые 1:1 mapping для текущего MNEMO_SCALE=1.0). */
+    lv_obj_t *canvas = lv_obj_create(mnemo_card);
+    lv_obj_set_size(canvas, MNEMO_PX_W, MNEMO_PX_H);
+    lv_obj_align(canvas, LV_ALIGN_TOP_MID, 30, 50);
+    lv_obj_set_style_bg_opa(canvas, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(canvas, 0, 0);
+    lv_obj_set_style_radius(canvas, 0, 0);
+    lv_obj_set_style_pad_all(canvas, 0, 0);
+    lv_obj_remove_flag(canvas, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* ---- Tanks ---- */
-    w->tank_source = make_tank(cont, X_SRC, TANK_TOP, TANK_W, TANK_H,
-                               lang_str(STR_LBL_SOURCE_TANK), &w->tank_source_fill);
-    w->tank_interm = make_tank(cont, X_INT, TANK_TOP, TANK_W, TANK_H,
-                               lang_str(STR_LBL_INTERM_TANK), &w->tank_interm_fill);
-    w->tank_permeate = make_tank(cont, X_CLN, TANK_TOP, TANK_W, TANK_H,
-                                 lang_str(STR_LBL_PERMEATE_TANK), &w->tank_permeate_fill);
+    mnemonic_widgets_t *w = lv_malloc_zeroed(sizeof(*w));
+    if (!w) return root;
+    lv_obj_set_user_data(root, w);
+    lv_obj_add_event_cb(root, widgets_free_cb, LV_EVENT_DELETE, w);
 
-    /* ---- Pumps ---- */
-    w->ind_pump1 = make_indicator(cont, X_FEED, PIPE_Y - PUMP_D / 2, PUMP_D,
-                                  lang_str(STR_LBL_FEED_PUMP));
-    w->ind_pump2 = make_indicator(cont, X_STG1, PIPE_Y - PUMP_D / 2, PUMP_D,
-                                  lang_str(STR_LBL_STAGE1_PUMP));
-    w->ind_pump3 = make_indicator(cont, X_STG2, PIPE_Y - PUMP_D / 2, PUMP_D,
-                                  lang_str(STR_LBL_STAGE2_PUMP));
+    /* ═══ ТРУБОПРОВОДЫ ═══════════════════════════════════════════════ */
 
-    /* ---- Membranes ---- */
-    make_membrane(cont, X_M1, "M1", lang_str(STR_LBL_MEMBRANE_1));
-    make_membrane(cont, X_M2, "M2", lang_str(STR_LBL_MEMBRANE_2));
+    /* ROW 1 (svg y=210) — поток слева направо, активный */
+    ui_pipe_segment(canvas, SX(100), SY(210), SX(152), SY(210), UI_PIPE_ACTIVE);
+    ui_pipe_segment(canvas, SX(204), SY(210), SX(310), SY(210), UI_PIPE_ACTIVE);
+    ui_pipe_segment(canvas, SX(350), SY(210), SX(452), SY(210), UI_PIPE_ACTIVE);
+    ui_pipe_segment(canvas, SX(504), SY(210), SX(590), SY(210), UI_PIPE_ACTIVE);
 
-    /* ---- Heater & Doser (below pipe, near intermediate area) ---- */
-    w->ind_heater = make_indicator(cont,  X_SRC + 110,
-                                   PIPE_Y - 140, 50,
-                                   lang_str(STR_LBL_HEATER));
-    w->ind_doser = make_indicator(cont, X_FEED + PUMP_D +120,
-                                  PIPE_Y - 180, 50,
-                                  lang_str(STR_LBL_DOSER));
+    /* Дренаж мембраны 1 — серая (вентиль закрыт) */
+    ui_pipe_segment(canvas, SX(710), SY(210), SX(790), SY(210), UI_PIPE_INACTIVE);
 
-    /* ---- Main horizontal pipes (at PIPE_Y centerline) ---- */
-    make_pipe(cont, X_SRC + TANK_W, X_FEED - (X_SRC + TANK_W));   /* Source → Feed   */
-    make_pipe(cont, X_FEED + PUMP_D, X_STG1 - (X_FEED + PUMP_D)); /* Feed → Stage1   */
-    make_pipe(cont, X_STG1 + PUMP_D, X_M1 - (X_STG1 + PUMP_D));   /* Stage1 → M1     */
-    make_pipe(cont, X_M1 + MEMB_W, X_INT - (X_M1 + MEMB_W));      /* M1 → Interm     */
-    make_pipe(cont, X_INT + TANK_W, X_STG2 - (X_INT + TANK_W));   /* Interm → Stage2 */
-    make_pipe(cont, X_STG2 + PUMP_D, X_M2 - (X_STG2 + PUMP_D));   /* Stage2 → M2     */
-    make_pipe(cont, X_M2 + MEMB_W, X_CLN - (X_M2 + MEMB_W));      /* M2 → Clean      */
+    /* СВЯЗЬ ROW 1 → ROW 2: пермеат от мембр.1 вниз к промеж. */
+    ui_pipe_segment(canvas, SX(650), SY(240), SX(650), SY(320), UI_PIPE_ACTIVE);
 
-    /*
-     * ---- Concentrate / recycle pipes (thin, below main process) ----
-     *
-     * M1 concentrate → down → recycle Q2 back to before Stage1
-     *                       → drain (right)
-     * M2 concentrate → down → recycle Q4 back to Intermediate
-     */
+    /* ROW 2 (svg y=350) — поток справа налево */
+    ui_pipe_segment(canvas, SX(570), SY(350), SX(486), SY(350), UI_PIPE_ACTIVE);
+    ui_pipe_segment(canvas, SX(434), SY(350), SX(340), SY(350), UI_PIPE_ACTIVE);
+    ui_pipe_segment(canvas, SX(220), SY(350), SX(140), SY(350), UI_PIPE_ACTIVE);
+
+    /* РЕЦИКЛ 1 */
+    ui_pipe_segment(canvas, SX(650), SY(180), SX(650), SY(100), UI_PIPE_RECYCLE);
+    ui_pipe_segment(canvas, SX(650), SY(100), SX(420), SY(100), UI_PIPE_RECYCLE);
+    ui_pipe_segment(canvas, SX(420), SY(100), SX(420), SY(210), UI_PIPE_RECYCLE);
+
+    /* РЕЦИКЛ 2 */
+    ui_pipe_segment(canvas, SX(280), SY(380), SX(280), SY(455), UI_PIPE_RECYCLE);
+    ui_pipe_segment(canvas, SX(280), SY(455), SX(550), SY(455), UI_PIPE_RECYCLE);
+    ui_pipe_segment(canvas, SX(550), SY(455), SX(550), SY(350), UI_PIPE_RECYCLE);
+
+    /* ДОЗАТОР → впрыск ПОСЛЕ фильтра */
+    ui_pipe_segment(canvas, SX(216), SY(285), SX(435), SY(285), UI_PIPE_INACTIVE);
+    ui_pipe_segment(canvas, SX(435), SY(285), SX(435), SY(210), UI_PIPE_INACTIVE);
+
+    /* Junctions */
+    ui_pipe_junction(canvas, SX(420), SY(210));
+    ui_pipe_junction(canvas, SX(550), SY(350));
+    ui_pipe_junction(canvas, SX(435), SY(210));
+
+    /* ═══ ЁМКОСТИ ═══════════════════════════════════════════════════ */
+
+    ui_tank_config_t feed_cfg = {
+        .geom = {
+            .x = SX(20), .y = SY(180),
+            .w = SX(100) - SX(20), .h = SY(260) - SY(180),
+            .fill_pct = 62, .name = "Исходная",
+        },
+        .switch_count = 1,
+        .switches = {
+            { .y_offset = SY(245) - SY(180), .tag = "DI1", .state = UI_LEVEL_SW_ACTIVE },
+        },
+    };
+    w->tank_feed = ui_tank_create(canvas, &feed_cfg);
+
+    ui_tank_config_t inter_cfg = {
+        .geom = {
+            .x = SX(570), .y = SY(320),
+            .w = SX(730) - SX(570), .h = SY(400) - SY(320),
+            .fill_pct = 69, .name = "Промеж.",
+        },
+        .switch_count = 2,
+        .switches = {
+            { .y_offset = SY(332) - SY(320), .tag = "DI3", .state = UI_LEVEL_SW_DRY },
+            { .y_offset = SY(388) - SY(320), .tag = "DI2", .state = UI_LEVEL_SW_ACTIVE },
+        },
+    };
+    w->tank_inter = ui_tank_create(canvas, &inter_cfg);
+
+    ui_tank_config_t prod_cfg = {
+        .geom = {
+            .x = SX(60), .y = SY(320),
+            .w = SX(140) - SX(60), .h = SY(400) - SY(320),
+            .fill_pct = 62, .name = "Чистая",
+        },
+        .switch_count = 1,
+        .switches = {
+            { .y_offset = SY(380) - SY(320), .tag = "DI4", .state = UI_LEVEL_SW_DRY },
+        },
+    };
+    w->tank_prod = ui_tank_create(canvas, &prod_cfg);
+
+    /* ═══ ОБОРУДОВАНИЕ ═══════════════════════════════════════════════ */
+
+    /* Фильтр (кликабельный — открывает модал ΔP + ресурс картриджа) */
     {
-        int32_t conc_y = PIPE_Y + MEMB_H / 2 + 15; /* just below membranes */
-        int32_t m1_cx = X_M1 + MEMB_W / 2;         /* M1 center-x          */
-        int32_t m2_cx = X_M2 + MEMB_W / 2;         /* M2 center-x          */
-        int32_t rejoin_x = X_STG1 - 15;             /* recycle Q2 merge     */
-        int32_t rejoin2_x = X_INT + TANK_W + 10;    /* recycle Q4 merge     */
-
-        /* M1: vertical down from M1 bottom */
-        make_pipe_thin(cont, m1_cx - PIPE_RECYCLE_THICK / 2,
-                       PIPE_Y + MEMB_H / 2,
-                       PIPE_RECYCLE_THICK, conc_y - (PIPE_Y + MEMB_H / 2));
-        /* M1: horizontal left → recycle Q2 to before Stage1 */
-        make_pipe_thin(cont, rejoin_x, conc_y,
-                       m1_cx - rejoin_x, PIPE_RECYCLE_THICK);
-        /* M1: vertical up at rejoin point to main pipe */
-        make_pipe_thin(cont, rejoin_x - PIPE_RECYCLE_THICK / 2,
-                       PIPE_Y + PIPE_THICK / 2,
-                       PIPE_RECYCLE_THICK,
-                       conc_y - (PIPE_Y + PIPE_THICK / 2));
-        /* M1: horizontal right → drain stub */
-        make_pipe_thin(cont, m1_cx, conc_y,
-                       60, PIPE_RECYCLE_THICK);
-        /* "Дренаж" label */
-        lv_obj_t *lbl_drain = lv_label_create(cont);
-        {
-            char drain_buf[32];
-            snprintf(drain_buf, sizeof(drain_buf), LV_SYMBOL_RIGHT " %s", lang_str(STR_LBL_DRAIN));
-            lv_label_set_text(lbl_drain, drain_buf);
-        }
-        lv_obj_set_pos(lbl_drain, m1_cx + 72, conc_y + PIPE_RECYCLE_THICK +6);
-        lv_obj_set_style_text_color(lbl_drain, PIPE_RECYCLE_CLR, 0);
-        lv_obj_set_style_text_font(lbl_drain, UI_FONT_12, 0);
-
-        /* M2: vertical down from M2 bottom */
-        make_pipe_thin(cont, m2_cx - PIPE_RECYCLE_THICK / 2,
-                       PIPE_Y + MEMB_H / 2,
-                       PIPE_RECYCLE_THICK, conc_y - (PIPE_Y + MEMB_H / 2));
-        /* M2: horizontal left → recycle Q4 to Intermediate */
-        make_pipe_thin(cont, rejoin2_x, conc_y,
-                       m2_cx - rejoin2_x, PIPE_RECYCLE_THICK);
-        /* M2: vertical up at rejoin point to main pipe */
-        make_pipe_thin(cont, rejoin2_x - PIPE_RECYCLE_THICK / 2,
-                       PIPE_Y + PIPE_THICK / 2,
-                       PIPE_RECYCLE_THICK,
-                       conc_y - (PIPE_Y + PIPE_THICK / 2));
-
-        /* Recycle labels */
-        lv_obj_t *lbl_q2 = lv_label_create(cont);
-        lv_label_set_text(lbl_q2, lang_str(STR_LBL_RECYCLE_Q2));
-        lv_obj_set_pos(lbl_q2, rejoin_x + 20, conc_y + PIPE_RECYCLE_THICK + 2);
-        lv_obj_set_style_text_color(lbl_q2, PIPE_RECYCLE_CLR, 0);
-        lv_obj_set_style_text_font(lbl_q2, UI_FONT_12, 0);
-
-        lv_obj_t *lbl_q4r = lv_label_create(cont);
-        lv_label_set_text(lbl_q4r, lang_str(STR_LBL_RECYCLE_Q4));
-        lv_obj_set_pos(lbl_q4r, rejoin2_x + 20, conc_y + PIPE_RECYCLE_THICK + 2);
-        lv_obj_set_style_text_color(lbl_q4r, PIPE_RECYCLE_CLR, 0);
-        lv_obj_set_style_text_font(lbl_q4r, UI_FONT_12, 0);
+        lv_obj_t *filter_obj = ui_filter_create(canvas, SX(330), SY(210), "Фильтр");
+        attach_equipment_click(filter_obj, "filter");
     }
 
-    /*
-     * ============================================================
-     *  SENSOR CALLOUT BOXES
-     *
-     *  Above pipe (y=20):  P1, P2, P3, P4
-     *  Below pipe (y=365): T, Q1, Q2, Q3, Q4
-     *  Below pipe (y=400): σ1, σ2, σ3
-     * ============================================================
-     */
+    /* Дозатор — простой rect */
+    {
+        lv_obj_t *doser = lv_obj_create(canvas);
+        lv_obj_set_size(doser, SX(216) - SX(140), SY(305) - SY(265));
+        lv_obj_set_pos(doser, SX(140), SY(265));
+        lv_obj_set_style_radius(doser, UI_RADIUS_MD, 0);
+        lv_obj_set_style_bg_color(doser, ui_token_bg_mute(), 0);
+        lv_obj_set_style_bg_opa(doser, LV_OPA_COVER, 0);
+        lv_obj_set_style_border_color(doser, ui_token_border_strong(), 0);
+        lv_obj_set_style_border_width(doser, 2, 0);
+        lv_obj_set_style_pad_all(doser, 0, 0);
+        lv_obj_remove_flag(doser, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_t *lbl = lv_label_create(doser);
+        lv_label_set_text(lbl, "Дозатор");
+        lv_obj_set_style_text_color(lbl, ui_token_text_primary(), 0);
+        lv_obj_set_style_text_font(lbl, UI_FONT_XS, 0);
+        lv_obj_align(lbl, LV_ALIGN_CENTER, 0, -6);
+        lv_obj_t *lbl2 = lv_label_create(doser);
+        lv_label_set_text(lbl2, "RO5 OFF");   /* '·' middle-dot отсутствует в Montserrat → используем пробел */
+        lv_obj_set_style_text_color(lbl2, ui_token_text_secondary(), 0);
+        lv_obj_set_style_text_font(lbl2, UI_FONT_XS, 0);
+        lv_obj_align(lbl2, LV_ALIGN_CENTER, 0, 6);
+    }
 
-    /* Pressure P1-P4 (above pipe, y=20) */
-    w->lbl_p[0] = make_sensor_box(cont, 195, 20, 240, "P1: ---");
-    w->lbl_p[1] = make_sensor_box(cont, 310, 20, 340, "P2: ---");
-    w->lbl_p[2] = make_sensor_box(cont, 430, 20, 460, "P3: ---");
-    w->lbl_p[3] = make_sensor_box(cont, 920, 20, 950, "P4: ---");
+    /* Насосы (кликабельные — открывают модал состояния и моточасов) */
+    ui_pump_config_t pump_cfg;
 
-    /* Temperature (below pipe) */
-    w->lbl_t = make_sensor_box(cont, 30, 365, 150, "T: ---");
+    pump_cfg = (ui_pump_config_t){
+        .cx = SX(178), .cy = SY(210),
+        .label = "Преднагн.", .state = UI_PUMP_RUNNING,
+    };
+    w->pump_pre = ui_pump_create(canvas, &pump_cfg);
+    attach_equipment_click(w->pump_pre, "pump-pre");
 
-    /* Flow Q1-Q4 (below pipe, y=365) */
-    w->lbl_q[0] = make_sensor_box(cont, 195, 365, 240, "Q1: ---");
-    w->lbl_q[1] = make_sensor_box(cont, 475, 365, 555, "Q2: ---");
-    w->lbl_q[2] = make_sensor_box(cont, 1060, 365, 1120, "Q3: ---");
-    w->lbl_q[3] = make_sensor_box(cont, 920, 365, 975, "Q4: ---");
+    pump_cfg = (ui_pump_config_t){
+        .cx = SX(478), .cy = SY(210),
+        .label = "1-я ст.", .state = UI_PUMP_RUNNING,
+    };
+    w->pump_st1 = ui_pump_create(canvas, &pump_cfg);
+    attach_equipment_click(w->pump_st1, "pump-st1");
 
-    /* Conductivity σ1-σ3 (below pipe, y=400) */
-    w->lbl_s[0] = make_sensor_box(cont, 195, 400, 240, "σ1: ---");
-    w->lbl_s[1] = make_sensor_box(cont, 580, 400, 630, "σ2: ---");
-    w->lbl_s[2] = make_sensor_box(cont, 1060, 400, 1120, "σ3: ---");
+    pump_cfg = (ui_pump_config_t){
+        .cx = SX(460), .cy = SY(350),
+        .label = "2-я ст.", .state = UI_PUMP_RUNNING,
+    };
+    w->pump_st2 = ui_pump_create(canvas, &pump_cfg);
+    attach_equipment_click(w->pump_st2, "pump-st2");
 
-    /*
-     * ============================================================
-     *  TELEMETRY  (y = 480)
-     * ============================================================
-     */
+    /* Мембраны (кликабельные — модал rejection + наработка от промывки) */
+    ui_membrane_config_t m1 = {
+        .x = SX(590), .y = SY(180),
+        .w = SX(710) - SX(590), .h = SY(240) - SY(180),
+        .label = "Мембрана 1ст.",
+    };
+    attach_equipment_click(ui_membrane_create(canvas, &m1), "membrane-1");
 
-    lv_obj_t *tel_panel = lv_obj_create(cont);
-    lv_obj_remove_style_all(tel_panel);
-    lv_obj_set_size(tel_panel, 620, 80);
-    lv_obj_set_pos(tel_panel, 30, 480);
-    lv_obj_set_style_bg_color(tel_panel, COLOR_BG_PANEL, 0);
-    lv_obj_set_style_bg_opa(tel_panel, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(tel_panel, 8, 0);
-    lv_obj_set_style_pad_all(tel_panel, 12, 0);
-    lv_obj_remove_flag(tel_panel, LV_OBJ_FLAG_SCROLLABLE);
+    ui_membrane_config_t m2 = {
+        .x = SX(220), .y = SY(320),
+        .w = SX(340) - SX(220), .h = SY(380) - SY(320),
+        .label = "Мембрана 2ст.",
+    };
+    attach_equipment_click(ui_membrane_create(canvas, &m2), "membrane-2");
 
-    /* Recovery */
-    lv_obj_t *rec_title = lv_label_create(tel_panel);
-    lv_label_set_text(rec_title, lang_str(STR_LBL_RECOVERY));
-    lv_obj_set_style_text_color(rec_title, COLOR_TEXT_SECONDARY, 0);
-    lv_obj_set_style_text_font(rec_title, UI_FONT_14, 0);
-    lv_obj_set_pos(rec_title, 0, 0);
+    /* ═══ ДАТЧИКИ ═══════════════════════════════════════════════════ */
 
-    w->lbl_recovery = lv_label_create(tel_panel);
-    lv_label_set_text(w->lbl_recovery, "--- %");
-    lv_obj_set_style_text_color(w->lbl_recovery, COLOR_TEXT_VALUE, 0);
-    lv_obj_set_style_text_font(w->lbl_recovery, UI_FONT_28, 0);
-    lv_obj_set_pos(w->lbl_recovery, 0, 22);
+    ui_sensor_config_t sc;
 
-    /* Filter DP */
-    lv_obj_t *dp_title = lv_label_create(tel_panel);
-    lv_label_set_text(dp_title, lang_str(STR_LBL_FILTER_DP));
-    lv_obj_set_style_text_color(dp_title, COLOR_TEXT_SECONDARY, 0);
-    lv_obj_set_style_text_font(dp_title, UI_FONT_14, 0);
-    lv_obj_set_pos(dp_title, 310, 0);
+    /* P1 (235, 135) tap (235, 210) */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(235), .tap_y = SY(210),
+        .circle_x = SX(235), .circle_y = SY(135),
+        .tag = "P1", .value = "3.2", .state = UI_SENSOR_OK,
+    };
+    w->s_p1 = ui_sensor_create(canvas, &sc);
 
-    w->lbl_filter_dp = lv_label_create(tel_panel);
-    lv_label_set_text(w->lbl_filter_dp, "--- bar");
-    lv_obj_set_style_text_color(w->lbl_filter_dp, COLOR_TEXT_VALUE, 0);
-    lv_obj_set_style_text_font(w->lbl_filter_dp, UI_FONT_22, 0);
-    lv_obj_set_pos(w->lbl_filter_dp, 310, 22);
+    /* Q1 (290, 135) */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(290), .tap_y = SY(210),
+        .circle_x = SX(290), .circle_y = SY(135),
+        .tag = "Q1", .value = "2.5", .state = UI_SENSOR_OK,
+    };
+    w->s_q1 = ui_sensor_create(canvas, &sc);
 
-    /* ---- State label (right of telemetry panel) ---- */
-    w->lbl_state = lv_label_create(cont);
-    lv_label_set_text(w->lbl_state, "---");
-    lv_obj_set_pos(w->lbl_state, 700, 500);
-    lv_obj_set_style_text_color(w->lbl_state, COLOR_STATE_IDLE, 0);
-    lv_obj_set_style_text_font(w->lbl_state, UI_FONT_28, 0);
+    /* P2 (385, 135) */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(385), .tap_y = SY(210),
+        .circle_x = SX(385), .circle_y = SY(135),
+        .tag = "P2", .value = "2.9", .state = UI_SENSOR_OK,
+    };
+    w->s_p2 = ui_sensor_create(canvas, &sc);
 
-    /*
-     * ============================================================
-     *  CONTROL BUTTONS  (full width, centered, 50px from bottom)
-     * ============================================================
-     */
+    /* P3 (553, 135) */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(553), .tap_y = SY(210),
+        .circle_x = SX(553), .circle_y = SY(135),
+        .tag = "P3", .value = "26.8", .state = UI_SENSOR_OK,
+    };
+    w->s_p3 = ui_sensor_create(canvas, &sc);
 
-    int32_t btn_h = 54;
-    int32_t btn_gap = 16;
-    int32_t btn_w = 230;
-    /* 5 buttons: 5*230 + 4*16 = 1214, margin = (1280-1214)/2 = 33 */
-    int32_t btn_x0 = 33;
-    int32_t btn_y = UI_CONTENT_HEIGHT - 50 - btn_h; /* 50px from bottom edge */
+    /* Q2 (535, 55) — на recycle-1 */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(535), .tap_y = SY(100),
+        .circle_x = SX(535), .circle_y = SY(55),
+        .tag = "Q2", .value = "0.8", .state = UI_SENSOR_OK,
+    };
+    w->s_q2 = ui_sensor_create(canvas, &sc);
 
-    w->btn_start = make_mode_btn(cont, btn_x0, btn_y, btn_w, btn_h,
-                                 lang_str(STR_BTN_START_AUTO),
-                                 COLOR_BTN_SUCCESS, ui_evt_start_auto);
+    /* σ2 (735, 280) — пермеат мембр.1 */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(650), .tap_y = SY(280),
+        .circle_x = SX(735), .circle_y = SY(280),
+        .tag = "\xCF\x83" "2",   /* "σ2" */
+        .value = "18.4", .state = UI_SENSOR_OK,
+    };
+    w->s_sigma2 = ui_sensor_create(canvas, &sc);
 
-    w->btn_stop = make_mode_btn(cont, btn_x0 + (btn_w + btn_gap), btn_y, btn_w, btn_h,
-                                lang_str(STR_BTN_STOP),
-                                COLOR_BTN_DANGER, ui_evt_stop);
+    /* σ4 (790, 135) — концентрат на дренажной линии мембраны 1. */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(790), .tap_y = SY(210),
+        .circle_x = SX(790), .circle_y = SY(135),
+        .tag = "\xCF\x83" "4",
+        .value = "—", .state = UI_SENSOR_OK,
+    };
+    w->s_sigma4 = ui_sensor_create(canvas, &sc);
 
-    w->btn_manual = make_mode_btn(cont, btn_x0 + 2 * (btn_w + btn_gap), btn_y, btn_w, btn_h,
-                                  lang_str(STR_BTN_MANUAL),
-                                  COLOR_STATE_MANUAL, ui_evt_set_manual);
+    /* P4 (380, 425) */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(380), .tap_y = SY(350),
+        .circle_x = SX(380), .circle_y = SY(425),
+        .tag = "P4", .value = "6.5", .state = UI_SENSOR_OK,
+    };
+    w->s_p4 = ui_sensor_create(canvas, &sc);
 
-    w->btn_washing = make_mode_btn(cont, btn_x0 + 3 * (btn_w + btn_gap), btn_y, btn_w, btn_h,
-                                   lang_str(STR_BTN_START_WASHING),
-                                   COLOR_STATE_WASHING, ui_evt_start_washing);
+    /* σ3 (155, 425) — товарный пермеат */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(155), .tap_y = SY(350),
+        .circle_x = SX(155), .circle_y = SY(425),
+        .tag = "\xCF\x83" "3",   /* "σ3" */
+        .value = "1.2", .state = UI_SENSOR_OK,
+    };
+    w->s_sigma3 = ui_sensor_create(canvas, &sc);
 
-    w->btn_reset = make_mode_btn(cont, btn_x0 + 4 * (btn_w + btn_gap), btn_y, btn_w, btn_h,
-                                 lang_str(STR_BTN_RESET_FAULT),
-                                 COLOR_ALARM_ALARM, ui_evt_reset_fault);
-    lv_obj_add_flag(w->btn_reset, LV_OBJ_FLAG_HIDDEN);
+    /* Q3 (210, 425) */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(210), .tap_y = SY(350),
+        .circle_x = SX(210), .circle_y = SY(425),
+        .tag = "Q3", .value = "1.4", .state = UI_SENSOR_OK,
+    };
+    w->s_q3 = ui_sensor_create(canvas, &sc);
 
-    /* Store widget pointers */
-    lv_obj_set_user_data(cont, w);
+    /* Q4 (415, 505) — рецикл 2 */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(415), .tap_y = SY(455),
+        .circle_x = SX(415), .circle_y = SY(505),
+        .tag = "Q4", .value = "0.5", .state = UI_SENSOR_OK,
+    };
+    w->s_q4 = ui_sensor_create(canvas, &sc);
 
-    return cont;
+    /* Регистрация click-handler на каждый sensor circle — открывает
+     * подробный модал по клику. Tag и значение читаются из ui_sensor. */
+    ui_sensor_set_click_cb(w->s_p1, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_p2, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_p3, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_p4, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_q1, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_q2, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_q3, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_q4, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_sigma2, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_sigma3, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_sigma4, on_sensor_click);
+
+    /* ═══ ПРАВАЯ ПАНЕЛЬ: KPI + Controls ════════════════════════════ */
+    create_right_panel(root, w);
+
+    return root;
 }
 
-/* ---- Обновление виджетов ---- */
+/* ─── обновление по plant_data_t ─────────────────────────────────── */
 
-/**
- * Устанавливает цвет индикатора оборудования по логике:
- *   fault           -> красный (FAULT)
- *   DO=1, DI=1      -> зелёный (работает)
- *   DO=1, DI=0      -> жёлтый  (запускается, нет подтверждения)
- *   DO=0            -> серый   (выключен)
- */
-static void set_indicator_color(lv_obj_t *ind, bool do_on, bool di_confirm, bool fault)
+void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t dirty)
 {
-    lv_color_t c;
-    if (fault)
-    {
-        c = COLOR_PUMP_FAULT;
+    if (!container || !data) return;
+    mnemonic_widgets_t *w = lv_obj_get_user_data(container);
+    if (!w) return;
+
+    /* Аналоговые датчики (давление). */
+    if (dirty & DIRTY_ANALOG) {
+        update_sensor_value(w->s_p1, data->pressure[0].value, 1);
+        update_sensor_value(w->s_p2, data->pressure[1].value, 1);
+        update_sensor_value(w->s_p3, data->pressure[2].value, 1);
+        update_sensor_value(w->s_p4, data->pressure[3].value, 1);
+        update_sensor_health(w->s_p1, data->pressure[0].value,
+            data->set_pressure.p1_max * 0.9f, data->set_pressure.p1_max,
+            !data->pressure[0].fault);
+        update_sensor_health(w->s_p2, data->pressure[1].value, 4.5f, 5.0f,
+            !data->pressure[1].fault);
+        update_sensor_health(w->s_p3, data->pressure[2].value,
+            data->set_pressure.p3_max * 0.9f, data->set_pressure.p3_max,
+            !data->pressure[2].fault);
+        update_sensor_health(w->s_p4, data->pressure[3].value,
+            data->set_pressure.p4_max * 0.9f, data->set_pressure.p4_max,
+            !data->pressure[3].fault);
+
+        /* KPI: P3 и P4 — те же значения с состоянием по уставкам. */
+        update_kpi_value(w->kpi_p3, data->pressure[2].value, 1, "bar",
+            classify_color(data->pressure[2].value,
+                           data->set_pressure.p3_max * 0.9f,
+                           data->set_pressure.p3_max));
+        update_kpi_value(w->kpi_p4, data->pressure[3].value, 1, "bar",
+            classify_color(data->pressure[3].value,
+                           data->set_pressure.p4_max * 0.9f,
+                           data->set_pressure.p4_max));
+
+        /* Температура (data->temperature.value). */
+        update_kpi_value(w->kpi_temp, data->temperature.value, 1, "°C",
+            classify_color(data->temperature.value,
+                           data->set_washing.max_temp_C,
+                           data->set_washing.t_overshoot_C));
     }
-    else if (do_on && di_confirm)
-    {
-        c = COLOR_PUMP_RUNNING;
+
+    /* Расходомеры. */
+    if (dirty & DIRTY_FLOW) {
+        update_sensor_value(w->s_q1, data->flow[0].flow, 2);
+        update_sensor_value(w->s_q2, data->flow[1].flow, 2);
+        update_sensor_value(w->s_q3, data->flow[2].flow, 2);
+        update_sensor_value(w->s_q4, data->flow[3].flow, 2);
+        update_sensor_health(w->s_q1, data->flow[0].flow, NAN, NAN, data->flow[0].ok);
+        update_sensor_health(w->s_q2, data->flow[1].flow, NAN, NAN, data->flow[1].ok);
+        update_sensor_health(w->s_q3, data->flow[2].flow, NAN, NAN, data->flow[2].ok);
+        update_sensor_health(w->s_q4, data->flow[3].flow, NAN, NAN, data->flow[3].ok);
+
+        /* KPI: Q3 — расход товарного пермеата. */
+        update_kpi_value(w->kpi_q3, data->flow[2].flow, 2, "m3/h",
+            ui_token_accent());  /* без warn/alarm — informational */
     }
-    else if (do_on && !di_confirm)
-    {
-        c = COLOR_PUMP_STARTING;
+
+    /* Кондуктометры (s2 = PERM1 = σ2, s3 = PERM2 = σ3). */
+    if (dirty & DIRTY_CONDUCTIVITY) {
+        update_sensor_value(w->s_sigma2, data->conductivity[1].conductivity, 1);
+        update_sensor_value(w->s_sigma3, data->conductivity[2].conductivity, 1);
+        update_sensor_value(w->s_sigma4, data->conductivity[3].conductivity, 1);
+        update_sensor_health(w->s_sigma2, data->conductivity[1].conductivity, 30, 40,
+            data->conductivity[1].ok);
+        update_sensor_health(w->s_sigma3, data->conductivity[2].conductivity, 5, 10,
+            data->conductivity[2].ok);
+        update_sensor_health(w->s_sigma4, data->conductivity[3].conductivity, NAN, NAN,
+            data->conductivity[3].ok);
+
+        /* KPI: σ3 — проводимость товарного пермеата (важный показатель),
+         * σ1 — проводимость питательной воды (контекст). */
+        update_kpi_value(w->kpi_sigma3, data->conductivity[2].conductivity, 1, "uS/cm",
+            classify_color(data->conductivity[2].conductivity, 5, 10));
+        update_kpi_value(w->kpi_sigma1, data->conductivity[0].conductivity, 0, "uS/cm",
+            ui_token_text_secondary());  /* informational */
     }
-    else
-    {
-        c = COLOR_PUMP_OFF;
-    }
-    lv_obj_set_style_bg_color(ind, c, 0);
-}
 
-/**
- * Устанавливает высоту индикатора заполнения ёмкости по дискретным датчикам уровня.
- * low=0, high=0 -> пусто (5%); low=1, high=0 -> средний (50%); low=1, high=1 -> полная (100%)
- */
-static void set_tank_fill(lv_obj_t *fill, lv_obj_t *frame, bool low, bool high)
-{
-    int pct = 0;
-    if (low && high)
-        pct = 100;
-    else if (low && !high)
-        pct = 50;
-    else
-        pct = 5; /* minimum visible sliver */
+    /* IO: поплавки уровня + статус насосов + уровень воды в ёмкостях.
+     * Маппинг proto-меток на hardware DI-биты:
+     *   "DI1" (Исходная low)  ↔ DI_SOURCE_NOT_EMPTY
+     *   "DI3" (Промеж high)   ↔ DI_INTERM_FULL
+     *   "DI2" (Промеж low)    ↔ DI_INTERM_NOT_EMPTY
+     *   "DI4" (Чистая high)   ↔ DI_PERMEATE_FULL
+     *
+     * Высота столба воды визуализирует state поплавков (на железе
+     * нет непрерывного level sensor — только 1-2 дискретных уровня).
+     * Mapping:
+     *   ИСХОДНАЯ:    low dry → 10%,  low wet → 60%
+     *   ПРОМЕЖ:      low dry → 10%,  low wet+high dry → 55%,  high wet → 90%
+     *   ЧИСТАЯ:      high dry → 50%, high wet → 90%
+     */
+    if (dirty & DIRTY_IO) {
+        bool src_low    = (data->di & DI_SOURCE_NOT_EMPTY) != 0;
+        bool int_low    = (data->di & DI_INTERM_NOT_EMPTY) != 0;
+        bool int_high   = (data->di & DI_INTERM_FULL) != 0;
+        bool prod_high  = (data->di & DI_PERMEATE_FULL) != 0;
 
-    int32_t tank_h = lv_obj_get_height(frame) - 4;
-    int32_t fill_h = (tank_h * pct) / 100;
-    lv_obj_set_height(fill, fill_h);
-}
-
-/**
- * Обновляет все виджеты мнемосхемы по данным plant_data_t.
- * Вызывается периодически (~500 мс) из UI-таймера.
- * Читает: di, do_bits, pressure[], temperature, flow[], conductivity[],
- *          telemetry, doser, state.
- */
-void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *d, uint32_t dirty)
-{
-    mnemonic_widgets_t *w = (mnemonic_widgets_t *)lv_obj_get_user_data(container);
-    if (!w)
-        return;
-    if (!dirty) return;
-
-    char buf[48];
-    uint8_t di = d->di;
-    uint8_t do_bits = d->do_bits;
-
-    /* ---- Tank fill levels ---- */
-    set_tank_fill(w->tank_source_fill, w->tank_source,
-                  !(di & DI_SOURCE_LOW), (di & DI_SOURCE_HIGH));
-    set_tank_fill(w->tank_interm_fill, w->tank_interm,
-                  !(di & DI_INTERM_LOW), (di & DI_INTERM_HIGH));
-    /* Permeate: only high-level sensor available */
-    set_tank_fill(w->tank_permeate_fill, w->tank_permeate,
-                  true, (di & DI_PERMEATE_HIGH));
-
-    /* ---- Equipment indicators ---- */
-    set_indicator_color(w->ind_pump1, do_bits & DO_PUMP1, di & DI_PUMP1_RUN,
-                        d->state == PLANT_STATE_FAULT);
-    set_indicator_color(w->ind_pump2, do_bits & DO_PUMP2, di & DI_PUMP2_RUN,
-                        d->state == PLANT_STATE_FAULT);
-    set_indicator_color(w->ind_pump3, do_bits & DO_PUMP3, di & DI_PUMP3_RUN,
-                        d->state == PLANT_STATE_FAULT);
-
-    /* Heater: no DI confirm, just DO state */
-    lv_obj_set_style_bg_color(w->ind_heater,
-                              (do_bits & DO_HEATER) ? COLOR_PUMP_RUNNING : COLOR_PUMP_OFF, 0);
-
-    /* Doser */
-    lv_color_t doser_c = COLOR_PUMP_OFF;
-    if (d->doser.state == DOSER_STATE_RUNNING)
-        doser_c = COLOR_PUMP_RUNNING;
-    else if (d->doser.state == DOSER_STATE_PAUSE)
-        doser_c = COLOR_PUMP_STARTING;
-    lv_obj_set_style_bg_color(w->ind_doser, doser_c, 0);
-
-    /* ---- Pressure labels P1..P4 ---- */
-    for (int i = 0; i < 4; i++)
-    {
-        if (d->pressure[i].fault)
-        {
-            snprintf(buf, sizeof(buf), "P%d: FAULT", i + 1);
-            lv_label_set_text(w->lbl_p[i], buf);
-            lv_obj_set_style_text_color(w->lbl_p[i], COLOR_PUMP_FAULT, 0);
+        if (w->tank_feed) {
+            ui_tank_set_switch_state(w->tank_feed, 0,
+                src_low ? UI_LEVEL_SW_ACTIVE : UI_LEVEL_SW_DRY);
+            ui_tank_set_fill(w->tank_feed, src_low ? 60 : 10);
         }
-        else
-        {
-            ui_fmt_float(buf, sizeof(buf), d->pressure[i].value, 2,
-                         lang_str(STR_UNIT_BAR));
-            char full[64];
-            snprintf(full, sizeof(full), "P%d: %s", i + 1, buf);
-            lv_label_set_text(w->lbl_p[i], full);
-            lv_obj_set_style_text_color(w->lbl_p[i], COLOR_TEXT_VALUE, 0);
+        if (w->tank_inter) {
+            ui_tank_set_switch_state(w->tank_inter, 0,
+                int_high ? UI_LEVEL_SW_ACTIVE : UI_LEVEL_SW_DRY);
+            ui_tank_set_switch_state(w->tank_inter, 1,
+                int_low ? UI_LEVEL_SW_ACTIVE : UI_LEVEL_SW_DRY);
+            int inter_fill = int_high ? 90 : (int_low ? 55 : 10);
+            ui_tank_set_fill(w->tank_inter, inter_fill);
+        }
+        if (w->tank_prod) {
+            ui_tank_set_switch_state(w->tank_prod, 0,
+                prod_high ? UI_LEVEL_SW_ACTIVE : UI_LEVEL_SW_DRY);
+            ui_tank_set_fill(w->tank_prod, prod_high ? 90 : 50);
+        }
+
+        if (w->pump_pre) {
+            ui_pump_set_state(w->pump_pre, pump_state_from_io(data, DO_PUMP1, DI_PUMP1_CONF));
+        }
+        if (w->pump_st1) {
+            ui_pump_set_state(w->pump_st1, pump_state_from_io(data, DO_PUMP2, DI_PUMP2_CONF));
+        }
+        if (w->pump_st2) {
+            ui_pump_set_state(w->pump_st2, pump_state_from_io(data, DO_PUMP3, DI_PUMP3_CONF));
         }
     }
 
-    /* Temperature */
-    if (d->temperature.fault)
-    {
-        lv_label_set_text(w->lbl_t, "T: FAULT");
-        lv_obj_set_style_text_color(w->lbl_t, COLOR_PUMP_FAULT, 0);
-    }
-    else
-    {
-        ui_fmt_float(buf, sizeof(buf), d->temperature.value, 1,
-                     lang_str(STR_UNIT_CELSIUS));
-        char full[64];
-        snprintf(full, sizeof(full), "T: %s", buf);
-        lv_label_set_text(w->lbl_t, full);
-        lv_obj_set_style_text_color(w->lbl_t, COLOR_TEXT_VALUE, 0);
-    }
-
-    /* Flow Q1..Q4 */
-    for (int i = 0; i < 4; i++)
-    {
-        ui_fmt_float(buf, sizeof(buf), d->flow[i].flow, 2,
-                     lang_str(STR_UNIT_M3H));
-        char full[64];
-        snprintf(full, sizeof(full), "Q%d: %s", i + 1, buf);
-        lv_label_set_text(w->lbl_q[i], full);
-        lv_obj_set_style_text_color(w->lbl_q[i],
-                                    d->flow[i].ok ? COLOR_TEXT_VALUE : COLOR_PUMP_FAULT, 0);
-    }
-
-    /* Conductivity S1..S3 */
-    for (int i = 0; i < 3; i++)
-    {
-        ui_fmt_float(buf, sizeof(buf), d->conductivity[i].conductivity, 1,
-                     lang_str(STR_UNIT_USCM));
-        char full[64];
-        snprintf(full, sizeof(full), "σ%d: %s", i + 1, buf);
-        lv_label_set_text(w->lbl_s[i], full);
-        lv_obj_set_style_text_color(w->lbl_s[i],
-                                    d->conductivity[i].ok ? COLOR_TEXT_VALUE : COLOR_PUMP_FAULT, 0);
-    }
-
-    /* ---- Telemetry ---- */
-    ui_fmt_float(buf, sizeof(buf), d->telemetry.recovery_sys, 1,
-                 lang_str(STR_UNIT_PERCENT));
-    lv_label_set_text(w->lbl_recovery, buf);
-
-    ui_fmt_float(buf, sizeof(buf), d->telemetry.filter_dp, 3,
-                 lang_str(STR_UNIT_BAR));
-    lv_label_set_text(w->lbl_filter_dp, buf);
-
-    /* ---- State label ---- */
-    const char *state_text;
-    lv_color_t state_color;
-    switch (d->state)
-    {
-    case PLANT_STATE_IDLE:
-        state_text = lang_str(STR_MODE_IDLE);
-        state_color = COLOR_STATE_IDLE;
-        break;
-    case PLANT_STATE_AUTO:
-        state_text = lang_str(STR_MODE_AUTO);
-        state_color = COLOR_STATE_AUTO;
-        break;
-    case PLANT_STATE_WASHING:
-        state_text = lang_str(STR_MODE_WASHING);
-        state_color = COLOR_STATE_WASHING;
-        break;
-    case PLANT_STATE_MANUAL:
-        state_text = lang_str(STR_MODE_MANUAL);
-        state_color = COLOR_STATE_MANUAL;
-        break;
-    case PLANT_STATE_FAULT:
-        state_text = lang_str(STR_MODE_FAULT);
-        state_color = COLOR_STATE_FAULT;
-        break;
-    default:
-        state_text = lang_str(STR_MODE_UNKNOWN);
-        state_color = COLOR_STATE_IDLE;
-        break;
-    }
-    lv_label_set_text(w->lbl_state, state_text);
-    lv_obj_set_style_text_color(w->lbl_state, state_color, 0);
-
-    /* ---- RESET button visibility ---- */
-    if (d->state == PLANT_STATE_FAULT)
-    {
-        lv_obj_remove_flag(w->btn_reset, LV_OBJ_FLAG_HIDDEN);
-    }
-    else
-    {
-        lv_obj_add_flag(w->btn_reset, LV_OBJ_FLAG_HIDDEN);
+    if (w->btn_reset_fault) {
+        if (data->state == PLANT_STATE_FAULT) {
+            lv_obj_remove_flag(w->btn_reset_fault, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(w->btn_reset_fault, LV_OBJ_FLAG_HIDDEN);
+        }
     }
 }

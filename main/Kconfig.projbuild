@@ -20,6 +20,14 @@ menu "RO HMI Configuration"
         config MQTT_CLIENT_ID
             string "MQTT Client ID"
             default "ro_hmi"
+
+        config MQTT_USERNAME
+            string "MQTT Username (empty = anonymous)"
+            default ""
+
+        config MQTT_PASSWORD
+            string "MQTT Password (local sdkconfig only, do not commit)"
+            default ""
     endmenu
 
     menu "Ethernet Settings"

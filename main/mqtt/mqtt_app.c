@@ -16,6 +16,7 @@
 #include "mqtt_client.h"  /* ESP-IDF MQTT client API */
 #include "esp_log.h"
 #include "esp_mac.h"       /* для esp_read_mac */
+#include "esp_timer.h"
 #include "sdkconfig.h"
 #include <string.h>
 #include <stdio.h>
@@ -89,6 +90,7 @@ static void mqtt_handle_incoming_with_stats(const char *topic, int topic_len,
         strncmp(topic_buf, MQTT_TOPIC_FLOW_PREFIX, strlen(MQTT_TOPIC_FLOW_PREFIX)) == 0 ||
         strncmp(topic_buf, MQTT_TOPIC_COND_PREFIX, strlen(MQTT_TOPIC_COND_PREFIX)) == 0 ||
         strncmp(topic_buf, MQTT_TOPIC_POWER_PREFIX, strlen(MQTT_TOPIC_POWER_PREFIX)) == 0 ||
+        strncmp(topic_buf, MQTT_TOPIC_CONFIG_PREFIX, strlen(MQTT_TOPIC_CONFIG_PREFIX)) == 0 ||
         strcmp(topic_buf, MQTT_TOPIC_TELEMETRY) == 0 ||
         strcmp(topic_buf, MQTT_TOPIC_DOSER) == 0 ||
         strcmp(topic_buf, MQTT_TOPIC_INTERLOCKS) == 0 ||
@@ -167,6 +169,7 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
                  event->msg_id, s_pending_subs, s_issued_subs);
         if (s_pending_subs == 0 && s_issued_subs > 0) {
             ESP_LOGI(TAG, "all %d subscriptions confirmed by broker", s_issued_subs);
+            mqtt_publish_sync_request();
         }
         break;
 
@@ -293,7 +296,7 @@ esp_err_t mqtt_client_start(void)
     ESP_LOGI(TAG, "MQTT client_id=%s (from MAC %02x:%02x:%02x:%02x:%02x:%02x)",
              s_client_id, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
 
-    const esp_mqtt_client_config_t cfg = {
+    esp_mqtt_client_config_t cfg = {
         .broker.address.uri = CONFIG_MQTT_BROKER_URI,
         .credentials.client_id = s_client_id,
         .session.last_will = {
@@ -308,6 +311,13 @@ esp_err_t mqtt_client_start(void)
         .task.priority = 6,                     // Приоритет задачи MQTT
         .buffer.size = 4096,                    // Размер буфера приема/передачи (было 2048, увеличено до 4096 для diagnostics-payload с modbus)
     };
+
+    if (CONFIG_MQTT_USERNAME[0] != '\0') {
+        cfg.credentials.username = CONFIG_MQTT_USERNAME;
+        if (CONFIG_MQTT_PASSWORD[0] != '\0') {
+            cfg.credentials.authentication.password = CONFIG_MQTT_PASSWORD;
+        }
+    }
 
     // Инициализация MQTT-клиента
     s_client = esp_mqtt_client_init(&cfg);
@@ -354,6 +364,21 @@ bool mqtt_client_is_connected(void)
 
 /* ---- Публикация команд управления ---- */
 
+static bool mqtt_can_publish_command(bool stop)
+{
+    if (!s_client || !mqtt_client_is_connected()) return false;
+    if (stop) return true;
+    if (!plant_data_lock(10)) return false;
+
+    const plant_data_t *data = plant_data_get();
+    int64_t age_us = data->last_msg_time_us > 0
+        ? esp_timer_get_time() - data->last_msg_time_us
+        : INT64_MAX;
+    bool allowed = data->controller_online && age_us <= 5000000LL;
+    plant_data_unlock();
+    return allowed;
+}
+
 /**
  * Публикация команды смены режима работы установки.
  *
@@ -365,7 +390,8 @@ bool mqtt_client_is_connected(void)
  */
 esp_err_t mqtt_publish_mode_cmd(const char *cmd)
 {
-    if (!s_client || !cmd) return ESP_ERR_INVALID_STATE;
+    if (!cmd || !mqtt_can_publish_command(strcmp(cmd, "stop") == 0))
+        return ESP_ERR_INVALID_STATE;
     int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_CMD_MODE,
                                       cmd, 0, 1, 0);
     return (ret >= 0) ? ESP_OK : ESP_FAIL;
@@ -382,7 +408,7 @@ esp_err_t mqtt_publish_mode_cmd(const char *cmd)
  */
 esp_err_t mqtt_publish_pump_mask(uint8_t mask)
 {
-    if (!s_client) return ESP_ERR_INVALID_STATE;
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     char buf[32];
     snprintf(buf, sizeof(buf), "{\"mask\":%d}", mask);
     int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_CMD_PUMP,
@@ -400,7 +426,7 @@ esp_err_t mqtt_publish_pump_mask(uint8_t mask)
  */
 esp_err_t mqtt_publish_doser_enable(bool enabled)
 {
-    if (!s_client) return ESP_ERR_INVALID_STATE;
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     const char *msg = enabled ? "{\"enabled\":true}" : "{\"enabled\":false}";
     int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_CMD_DOSER,
                                       msg, 0, 1, 0);
@@ -417,10 +443,24 @@ esp_err_t mqtt_publish_doser_enable(bool enabled)
  */
 esp_err_t mqtt_publish_heater(bool on)
 {
-    if (!s_client) return ESP_ERR_INVALID_STATE;
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     const char *msg = on ? "{\"on\":true}" : "{\"on\":false}";
     int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_CMD_HEATER,
                                       msg, 0, 1, 0);
+    return (ret >= 0) ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t mqtt_publish_sync_request(void)
+{
+    if (!s_client || !mqtt_client_is_connected()) return ESP_ERR_INVALID_STATE;
+    int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_CMD_SYNC, "", 0, 1, 0);
+    return (ret >= 0) ? ESP_OK : ESP_FAIL;
+}
+
+esp_err_t mqtt_publish_silence(void)
+{
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
+    int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_CMD_SILENCE, "", 0, 1, 0);
     return (ret >= 0) ? ESP_OK : ESP_FAIL;
 }
 
@@ -437,7 +477,7 @@ esp_err_t mqtt_publish_heater(bool on)
  */
 esp_err_t mqtt_publish_settings_pressure(const settings_pressure_t *s)
 {
-    if (!s_client) return ESP_ERR_INVALID_STATE;
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     char buf[128];
     snprintf(buf, sizeof(buf),
              "{\"p1_max\":%.1f,\"p3_max\":%.1f,\"p4_max\":%.1f,\"filter_dp_warn\":%.1f}",
@@ -458,7 +498,7 @@ esp_err_t mqtt_publish_settings_pressure(const settings_pressure_t *s)
  */
 esp_err_t mqtt_publish_settings_doser(const settings_doser_t *s)
 {
-    if (!s_client) return ESP_ERR_INVALID_STATE;
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     char buf[64];
     snprintf(buf, sizeof(buf),
              "{\"run_time_min\":%d,\"cycle_time_min\":%d}",
@@ -479,7 +519,7 @@ esp_err_t mqtt_publish_settings_doser(const settings_doser_t *s)
  */
 esp_err_t mqtt_publish_settings_washing(const settings_washing_t *s)
 {
-    if (!s_client) return ESP_ERR_INVALID_STATE;
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     char buf[256];
     snprintf(buf, sizeof(buf),
              "{\"target_temp_C\":%.1f,\"max_temp_C\":%.1f,\"t_overshoot_C\":%.1f,"
@@ -504,7 +544,7 @@ esp_err_t mqtt_publish_settings_washing(const settings_washing_t *s)
  */
 esp_err_t mqtt_publish_settings_timeouts(const settings_timeouts_t *s)
 {
-    if (!s_client) return ESP_ERR_INVALID_STATE;
+    if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     char buf[64];
     snprintf(buf, sizeof(buf),
              "{\"pump_confirm_ms\":%d,\"pump_ramp_ms\":%d}",

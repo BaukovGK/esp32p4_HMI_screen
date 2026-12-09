@@ -157,7 +157,7 @@ void ui_alarm_bar_update(lv_obj_t *bar, const plant_data_t *data)
     // Обновление метки аварий -- показывается наиболее критичная активная авария
     alarm_entry_t worst;
     if (alarm_ring_get_active(&worst, 1) > 0) {
-        lv_label_set_text(s_abar.alarm_label, worst.code);
+        lv_label_set_text(s_abar.alarm_label, lang_alarm_text(worst.code));
         lv_obj_set_style_text_color(s_abar.alarm_label,
                                     ui_alarm_cat_color(worst.cat), 0);
     } else {

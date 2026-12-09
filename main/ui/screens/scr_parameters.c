@@ -22,7 +22,7 @@
 #define ROWS_PRESSURE     4  // P1..P4
 #define ROWS_TEMPERATURE  1  // T
 #define ROWS_FLOW         4  // Q1..Q4
-#define ROWS_COND         3  // S1..S3
+#define ROWS_COND         4  // S1..S4 (FEED/PERM1/PERM2/CONC)
 #define ROWS_CALC         6  // filter_dp, stage1_feed, recovery2, recovery_sys, sel1, sel2
 
 /* ---- Хранилище виджетов ---- */
@@ -267,7 +267,7 @@ void scr_parameters_update(lv_obj_t *container, const plant_data_t *d, uint32_t 
         }
     }
 
-    /* Conductivity sigma1..sigma3 */
+    /* Conductivity sigma1..sigma4 */
     for (int i = 0; i < ROWS_COND; i++) {
         ui_fmt_float(buf, sizeof(buf), d->conductivity[i].conductivity, 1,
                      lang_str(STR_UNIT_USCM));

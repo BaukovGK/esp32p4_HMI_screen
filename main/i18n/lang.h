@@ -68,6 +68,9 @@ lang_id_t   lang_get(void);
  */
 const char *lang_str(str_id_t id);
 
+/** Локализованное описание MQTT-кода аварии; unknown code возвращается как есть. */
+const char *lang_alarm_text(const char *code);
+
 /* Таблицы строк для каждого языка (определены в lang_en.c и lang_ru.c) */
 extern const char *lang_en_strings[];
 extern const char *lang_ru_strings[];
