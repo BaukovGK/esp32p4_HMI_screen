@@ -71,7 +71,7 @@ typedef struct {
     /* Sensors */
     lv_obj_t *s_p1, *s_p2, *s_p3, *s_p4;
     lv_obj_t *s_q1, *s_q2, *s_q3, *s_q4;
-    lv_obj_t *s_sigma2, *s_sigma3;
+    lv_obj_t *s_sigma2, *s_sigma3, *s_sigma4;
     /* KPI cards в правой панели — value labels */
     lv_obj_t *kpi_p3;       /* давление 1-й ст. (bar) */
     lv_obj_t *kpi_p4;       /* давление 2-й ст. (bar) */
@@ -79,6 +79,7 @@ typedef struct {
     lv_obj_t *kpi_q3;       /* расход пермеата (m³/h) */
     lv_obj_t *kpi_temp;     /* температура (°C) */
     lv_obj_t *kpi_sigma1;   /* проводимость питания (μS/cm) */
+    lv_obj_t *btn_reset_fault;
 } mnemonic_widgets_t;
 
 static void widgets_free_cb(lv_event_t *e)
@@ -106,14 +107,24 @@ static void update_sensor_value(lv_obj_t *sensor, float v, int decimals)
     ui_sensor_set_value(sensor, buf);
 }
 
-static ui_level_sw_state_t di_to_sw_state(uint8_t di, uint8_t bit_mask)
+static void update_sensor_health(lv_obj_t *sensor, float value,
+                                 float warn, float alarm, bool valid)
 {
-    return (di & bit_mask) ? UI_LEVEL_SW_ACTIVE : UI_LEVEL_SW_DRY;
+    if (!sensor) return;
+    ui_sensor_state_t state;
+    if (!valid || isnan(value)) state = UI_SENSOR_OFFLINE;
+    else if (!isnan(alarm) && value >= alarm) state = UI_SENSOR_DANGER;
+    else if (!isnan(warn) && value >= warn) state = UI_SENSOR_WARN;
+    else state = UI_SENSOR_OK;
+    ui_sensor_set_state(sensor, state);
 }
 
-static ui_pump_state_t di_to_pump_state(uint8_t di, uint8_t bit_mask)
+static ui_pump_state_t pump_state_from_io(const plant_data_t *data,
+                                           uint8_t do_mask, uint8_t di_mask)
 {
-    return (di & bit_mask) ? UI_PUMP_RUNNING : UI_PUMP_OFF;
+    if (data->state == PLANT_STATE_FAULT) return UI_PUMP_ERROR;
+    if (!(data->do_bits & do_mask)) return UI_PUMP_OFF;
+    return (data->di & di_mask) ? UI_PUMP_RUNNING : UI_PUMP_STARTING;
 }
 
 /* Общий callback: клик на любой sensor circle → открыть детальный модал.
@@ -319,10 +330,14 @@ static void create_right_panel(lv_obj_t *parent, mnemonic_widgets_t *w)
     lv_obj_set_style_text_font(l_wash, UI_FONT_MD, 0);
     lv_obj_center(l_wash);
 
-    /* "Заглушить алярмы". */
-    create_panel_btn(ctrl_card, "Заглушить алярмы",
+    create_panel_btn(ctrl_card, lang_str(STR_BTN_SILENCE),
                      ui_token_bg_mute(), ui_token_text_primary(),
+                     40, ui_evt_silence);
+
+    w->btn_reset_fault = create_panel_btn(ctrl_card, lang_str(STR_BTN_RESET_FAULT),
+                     ui_token_danger(), ui_token_text_inverse(),
                      40, ui_evt_reset_fault);
+    lv_obj_add_flag(w->btn_reset_fault, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* ─── собрать мнемосхему по координатам прототипа ─────────────────── */
@@ -577,6 +592,15 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     };
     w->s_sigma2 = ui_sensor_create(canvas, &sc);
 
+    /* σ4 (790, 135) — концентрат на дренажной линии мембраны 1. */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(790), .tap_y = SY(210),
+        .circle_x = SX(790), .circle_y = SY(135),
+        .tag = "\xCF\x83" "4",
+        .value = "—", .state = UI_SENSOR_OK,
+    };
+    w->s_sigma4 = ui_sensor_create(canvas, &sc);
+
     /* P4 (380, 425) */
     sc = (ui_sensor_config_t){
         .tap_x = SX(380), .tap_y = SY(350),
@@ -622,6 +646,7 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     ui_sensor_set_click_cb(w->s_q4, on_sensor_click);
     ui_sensor_set_click_cb(w->s_sigma2, on_sensor_click);
     ui_sensor_set_click_cb(w->s_sigma3, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_sigma4, on_sensor_click);
 
     /* ═══ ПРАВАЯ ПАНЕЛЬ: KPI + Controls ════════════════════════════ */
     create_right_panel(root, w);
@@ -643,16 +668,33 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
         update_sensor_value(w->s_p2, data->pressure[1].value, 1);
         update_sensor_value(w->s_p3, data->pressure[2].value, 1);
         update_sensor_value(w->s_p4, data->pressure[3].value, 1);
+        update_sensor_health(w->s_p1, data->pressure[0].value,
+            data->set_pressure.p1_max * 0.9f, data->set_pressure.p1_max,
+            !data->pressure[0].fault);
+        update_sensor_health(w->s_p2, data->pressure[1].value, 4.5f, 5.0f,
+            !data->pressure[1].fault);
+        update_sensor_health(w->s_p3, data->pressure[2].value,
+            data->set_pressure.p3_max * 0.9f, data->set_pressure.p3_max,
+            !data->pressure[2].fault);
+        update_sensor_health(w->s_p4, data->pressure[3].value,
+            data->set_pressure.p4_max * 0.9f, data->set_pressure.p4_max,
+            !data->pressure[3].fault);
 
         /* KPI: P3 и P4 — те же значения с состоянием по уставкам. */
         update_kpi_value(w->kpi_p3, data->pressure[2].value, 1, "bar",
-            classify_color(data->pressure[2].value, 32, 35));
+            classify_color(data->pressure[2].value,
+                           data->set_pressure.p3_max * 0.9f,
+                           data->set_pressure.p3_max));
         update_kpi_value(w->kpi_p4, data->pressure[3].value, 1, "bar",
-            classify_color(data->pressure[3].value, 7.5f, 8.0f));
+            classify_color(data->pressure[3].value,
+                           data->set_pressure.p4_max * 0.9f,
+                           data->set_pressure.p4_max));
 
         /* Температура (data->temperature.value). */
         update_kpi_value(w->kpi_temp, data->temperature.value, 1, "°C",
-            classify_color(data->temperature.value, 30, 35));
+            classify_color(data->temperature.value,
+                           data->set_washing.max_temp_C,
+                           data->set_washing.t_overshoot_C));
     }
 
     /* Расходомеры. */
@@ -661,6 +703,10 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
         update_sensor_value(w->s_q2, data->flow[1].flow, 2);
         update_sensor_value(w->s_q3, data->flow[2].flow, 2);
         update_sensor_value(w->s_q4, data->flow[3].flow, 2);
+        update_sensor_health(w->s_q1, data->flow[0].flow, NAN, NAN, data->flow[0].ok);
+        update_sensor_health(w->s_q2, data->flow[1].flow, NAN, NAN, data->flow[1].ok);
+        update_sensor_health(w->s_q3, data->flow[2].flow, NAN, NAN, data->flow[2].ok);
+        update_sensor_health(w->s_q4, data->flow[3].flow, NAN, NAN, data->flow[3].ok);
 
         /* KPI: Q3 — расход товарного пермеата. */
         update_kpi_value(w->kpi_q3, data->flow[2].flow, 2, "m3/h",
@@ -671,6 +717,13 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
     if (dirty & DIRTY_CONDUCTIVITY) {
         update_sensor_value(w->s_sigma2, data->conductivity[1].conductivity, 1);
         update_sensor_value(w->s_sigma3, data->conductivity[2].conductivity, 1);
+        update_sensor_value(w->s_sigma4, data->conductivity[3].conductivity, 1);
+        update_sensor_health(w->s_sigma2, data->conductivity[1].conductivity, 30, 40,
+            data->conductivity[1].ok);
+        update_sensor_health(w->s_sigma3, data->conductivity[2].conductivity, 5, 10,
+            data->conductivity[2].ok);
+        update_sensor_health(w->s_sigma4, data->conductivity[3].conductivity, NAN, NAN,
+            data->conductivity[3].ok);
 
         /* KPI: σ3 — проводимость товарного пермеата (важный показатель),
          * σ1 — проводимость питательной воды (контекст). */
@@ -682,10 +735,10 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
 
     /* IO: поплавки уровня + статус насосов + уровень воды в ёмкостях.
      * Маппинг proto-меток на hardware DI-биты:
-     *   "DI1" (Исходная low)  ↔ DI_SOURCE_LOW
-     *   "DI3" (Промеж high)   ↔ DI_INTERM_HIGH
-     *   "DI2" (Промеж low)    ↔ DI_INTERM_LOW
-     *   "DI4" (Чистая high)   ↔ DI_PERMEATE_HIGH
+     *   "DI1" (Исходная low)  ↔ DI_SOURCE_NOT_EMPTY
+     *   "DI3" (Промеж high)   ↔ DI_INTERM_FULL
+     *   "DI2" (Промеж low)    ↔ DI_INTERM_NOT_EMPTY
+     *   "DI4" (Чистая high)   ↔ DI_PERMEATE_FULL
      *
      * Высота столба воды визуализирует state поплавков (на железе
      * нет непрерывного level sensor — только 1-2 дискретных уровня).
@@ -695,10 +748,10 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
      *   ЧИСТАЯ:      high dry → 50%, high wet → 90%
      */
     if (dirty & DIRTY_IO) {
-        bool src_low    = (data->di & DI_SOURCE_LOW) != 0;
-        bool int_low    = (data->di & DI_INTERM_LOW) != 0;
-        bool int_high   = (data->di & DI_INTERM_HIGH) != 0;
-        bool prod_high  = (data->di & DI_PERMEATE_HIGH) != 0;
+        bool src_low    = (data->di & DI_SOURCE_NOT_EMPTY) != 0;
+        bool int_low    = (data->di & DI_INTERM_NOT_EMPTY) != 0;
+        bool int_high   = (data->di & DI_INTERM_FULL) != 0;
+        bool prod_high  = (data->di & DI_PERMEATE_FULL) != 0;
 
         if (w->tank_feed) {
             ui_tank_set_switch_state(w->tank_feed, 0,
@@ -720,13 +773,21 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
         }
 
         if (w->pump_pre) {
-            ui_pump_set_state(w->pump_pre, di_to_pump_state(data->di, DI_PUMP1_RUN));
+            ui_pump_set_state(w->pump_pre, pump_state_from_io(data, DO_PUMP1, DI_PUMP1_CONF));
         }
         if (w->pump_st1) {
-            ui_pump_set_state(w->pump_st1, di_to_pump_state(data->di, DI_PUMP2_RUN));
+            ui_pump_set_state(w->pump_st1, pump_state_from_io(data, DO_PUMP2, DI_PUMP2_CONF));
         }
         if (w->pump_st2) {
-            ui_pump_set_state(w->pump_st2, di_to_pump_state(data->di, DI_PUMP3_RUN));
+            ui_pump_set_state(w->pump_st2, pump_state_from_io(data, DO_PUMP3, DI_PUMP3_CONF));
+        }
+    }
+
+    if (w->btn_reset_fault) {
+        if (data->state == PLANT_STATE_FAULT) {
+            lv_obj_remove_flag(w->btn_reset_fault, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(w->btn_reset_fault, LV_OBJ_FLAG_HIDDEN);
         }
     }
 }

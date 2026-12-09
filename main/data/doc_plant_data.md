@@ -45,8 +45,8 @@
 | `telemetry_t` | `filter_dp`, `stage1_feed`, `recovery2`, `recovery_sys`, `sel1`, `sel2` | Расчётные параметры (вычисляет контроллер) |
 | `interlocks_t` | `flags` (uint32), `estop` (bool), `filter_warn` (bool) | Блокировки: битовая маска + аварийная кнопка + фильтр |
 | `doser_status_t` | `state` (doser_state_t), `enabled` (bool) | Статус дозатора |
-| `diagnostics_t` | heap_free/min, uptime, stack_* (5 задач), modbus_errors/online[4], wdt_stale | Диагностика контроллера ESP32-S3 |
-| `alarm_entry_t` | `id`, `ts`, `cat`, `code[24]`, `value`, `active` | Запись журнала аварий |
+| `diagnostics_t` | heap_free/min, uptime, stack_* (5 задач), modbus_count/addr/errors/online[6], wdt_stale | Диагностика контроллера ESP32-S3 |
+| `alarm_entry_t` | `id`, `ts` (секунды uptime), `cat`, `code[40]`, `value`, `active` | Запись журнала аварий |
 
 ### Структуры уставок
 
@@ -55,7 +55,7 @@
 | `settings_pressure_t` | `p1_max`, `p3_max`, `p4_max`, `filter_dp_warn` | Пороги давления (бар) |
 | `settings_doser_t` | `run_time_min`, `cycle_time_min` | Параметры цикла дозирования (мин) |
 | `settings_washing_t` | `target_temp_C`, `max_temp_C`, `t_overshoot_C`, `hysteresis_C`, `heat_timeout_min`, `supply_time_min`, `drain_time_min` | Параметры химической промывки |
-| `settings_timeouts_t` | `pump_confirm_ms`, `pump_ramp_ms` | Таймауты пуска насосов (мс) |
+| `settings_timeouts_t` | `pump_confirm_ms`, `pump_ramp_ms`, `step_timeout_s` | Таймауты насосов (мс) и шага AUTO (с) |
 
 ### Главная структура `plant_data_t`
 
@@ -67,7 +67,9 @@ plant_data_t
   +-- di, do_bits                               (дискретные I/O, 8 бит каждый)
   +-- pressure[4], temperature                  (аналоговые: P1-P4, T)
   +-- flow[4]                                   (расходомеры: Q1-Q4)
-  +-- conductivity[3]                           (кондуктометры: s1-s3)
+  +-- conductivity[4]                           (кондуктометры: s1-s4)
+  +-- pumps[2]                                  (KWS LP/HP)
+  +-- settings_pending/error/since_ms           (состояние применения уставок)
   +-- telemetry                                 (расчётные параметры)
   +-- interlocks, doser, diagnostics            (подсистемы)
   +-- mqtt_connected, last_msg_time_us          (статус HMI)
@@ -85,7 +87,7 @@ plant_data_t
 | `DIRTY_IO` | 1 | Дискретные входы/выходы |
 | `DIRTY_ANALOG` | 2 | Давление (P1-P4), температура (T) |
 | `DIRTY_FLOW` | 3 | Расходомеры (Q1-Q4) |
-| `DIRTY_CONDUCTIVITY` | 4 | Кондуктометры (s1-s3) |
+| `DIRTY_CONDUCTIVITY` | 4 | Кондуктометры (s1-s4) |
 | `DIRTY_TELEMETRY` | 5 | Расчётная телеметрия |
 | `DIRTY_INTERLOCKS` | 6 | Блокировки |
 | `DIRTY_DOSER` | 7 | Дозатор |
@@ -126,13 +128,16 @@ UI-задача вызывает `plant_data_get_and_clear_dirty()` и пере�
 | `plant_data_set_pressure(idx, value, fault)` | DIRTY_ANALOG | Датчик давления (idx: 0-3 = P1-P4) |
 | `plant_data_set_temperature(value, fault)` | DIRTY_ANALOG | Датчик температуры |
 | `plant_data_set_flow(idx, flow, volume, ok)` | DIRTY_FLOW | Расходомер (idx: 0-3 = Q1-Q4) |
-| `plant_data_set_conductivity(idx, cond, temp, ok)` | DIRTY_CONDUCTIVITY | Кондуктометр (idx: 0-2 = s1-s3) |
+| `plant_data_set_conductivity(idx, cond, temp, ok)` | DIRTY_CONDUCTIVITY | Кондуктометр (idx: 0-3 = s1-s4) |
 | `plant_data_set_telemetry(tel)` | DIRTY_TELEMETRY | Расчётная телеметрия (копирование структуры) |
 | `plant_data_set_interlocks(flags, estop, filter_warn)` | DIRTY_INTERLOCKS | Блокировки |
 | `plant_data_set_doser(state, enabled)` | DIRTY_DOSER | Дозатор |
 | `plant_data_set_diagnostics(diag)` | DIRTY_DIAGNOSTICS | Диагностика (копирование структуры) |
-| `plant_data_set_mqtt_status(connected)` | DIRTY_STATE | Статус MQTT (НЕ обновляет last_msg_time_us) |
+| `plant_data_set_mqtt_status(connected)` | DIRTY_STATE (+ DIRTY_CONTROLLER при disconnect) | Статус MQTT; при disconnect сбрасывает controller_online (last_msg_time_us не обновляет) |
 | `plant_data_set_controller_online(online)` | DIRTY_CONTROLLER | Онлайн-статус контроллера (доступность основного устройства) |
+| `plant_data_settings_begin(mask)` | DIRTY_SETTINGS | Начало ожидания подтверждения секции настроек |
+| `plant_data_settings_confirm(mask)` | DIRTY_SETTINGS | Подтверждение получено по `ro_plant/status/config/<section>` |
+| `plant_data_settings_error(mask)` | DIRTY_SETTINGS | Ошибка publish или таймаут подтверждения |
 
 ## Потокобезопасность
 

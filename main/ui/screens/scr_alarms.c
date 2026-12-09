@@ -82,7 +82,11 @@ static void format_timestamp(char *buf, size_t len, int64_t ts_sec)
         /* Unix timestamp — показываем дату и время */
         time_t t = (time_t)ts_sec;
         struct tm tm_info;
+#ifdef _WIN32
+        localtime_s(&tm_info, &t);
+#else
         localtime_r(&t, &tm_info);
+#endif
         snprintf(buf, len, "%02d.%02d %02d:%02d",
                  tm_info.tm_mday, tm_info.tm_mon + 1,
                  tm_info.tm_hour, tm_info.tm_min);
@@ -129,7 +133,7 @@ static lv_obj_t *make_alarm_row(lv_obj_t *parent, const alarm_entry_t *entry)
 
     /* Code */
     lv_obj_t *code = lv_label_create(row);
-    lv_label_set_text(code, entry->code);
+    lv_label_set_text(code, lang_alarm_text(entry->code));
     lv_obj_set_width(code, 200);
     lv_obj_set_style_text_color(code, COLOR_TEXT_PRIMARY, 0);
     lv_obj_set_style_text_font(code, UI_FONT_14, 0);

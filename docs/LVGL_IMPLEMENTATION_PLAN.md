@@ -3,7 +3,7 @@
 Перенос HTML-прототипа (`proto/`) на LVGL 9.2 / esp_lvgl_port для
 ESP32-P4-NANO. Ветка работ: `feature/lvgl-ui`.
 
-## Статус (на 2026-05-11)
+## Статус (на 2026-12-09)
 
 | Фаза | Описание | Статус |
 |---|---|---|
@@ -12,8 +12,8 @@ ESP32-P4-NANO. Ветка работ: `feature/lvgl-ui`.
 | 2 | Mnemo widgets (tank/pump/filter/membrane/sensor/pipe) + composer | ✅ |
 | 3 | Модалы (sensor + equipment detail) | ✅ |
 | 4 | Промывка (compact phase-track + info-strip + mnemo placeholder) | ✅ |
-| 5 | Settings + Debug | ✅ (minimal — color macro remap) |
-| 6 | Runtime integration (MQTT/NVS) | partial — данные подключены, persistence TODO |
+| 5 | Settings + Debug | ✅ (редактирование + ack, KWS, diagnostics) |
+| 6 | Runtime integration (MQTT/NVS) | ✅ основной контур; остаются wash timers/resource counters и стенд |
 | 7 | Анимации | ✅ 6/7 (prefers-reduced-motion TODO) |
 
 **Симулятор:** `./sim/build.sh` запускает нативное SDL2-окно 1280×800.
@@ -107,7 +107,7 @@ ESP32-P4-NANO. Ветка работ: `feature/lvgl-ui`.
       ui_modal_add_section / add_prop_row / add_current_value (big value
       + state badge) / add_range_bar (10-pct позиция).
 - [x] `ui_sensor_modal_show(tag, value)` — порт showSensorDetail.
-      sensor_meta_t static таблица (10 датчиков: P1..P4, Q1..Q4, σ2, σ3)
+      sensor_meta_t static таблица (11 датчиков: P1..P4, Q1..Q4, σ2, σ3, σ4)
       с порогами warn/alarm, единицами, modbus-source. Tolerant lookup:
       UTF-8 "σ2" → fallback "S2" в коде ищется как tag_alt.
       Секции: ТЕКУЩЕЕ ЗНАЧЕНИЕ (value+badge+range bar), УСТАВКИ
@@ -119,9 +119,9 @@ ESP32-P4-NANO. Ветка работ: `feature/lvgl-ui`.
       id'ы: filter / pump-pre / pump-st1 / pump-st2 / membrane-1 / membrane-2.
       Dispatcher по id находит соответствующий filter_meta_t / pump_meta_t /
       membrane_meta_t из static таблиц и вызывает render_*_modal().
-      Filter: ΔP + cartridge runtime+progress bar.
-      Pump: state badge + run hours (continuous/total/starts) + ratings.
-      Membrane: rejection + wash time progress + lifetime progress.
+      Filter: ΔP + cartridge runtime (отображается «—», пока API не отдаёт).
+      Pump: live DO/DI + KWS (при наличии) + ratings; наработка «—».
+      Membrane: live selectivity + wash/lifetime placeholders «—».
       Helper ui_modal_add_progress_bar (filled bar 0..pct% с state-цветом).
       Клик-handler в scr_mnemonic: attach_equipment_click(obj, id_string).
       Все 6 equipment'ов подключены: filter + 3 pumps + 2 membranes.
@@ -152,23 +152,26 @@ ESP32-P4-NANO. Ветка работ: `feature/lvgl-ui`.
 - [ ] (TODO в фазе 6) Time elapsed/remaining — пока mock "--:--",
       реальные значения придут по washing/elapsed_s MQTT-topic'у.
 
-### Фаза 5 — Настройки + Отладка ✅ (минимальная миграция)
+### Фаза 5 — Настройки + Отладка ✅
 - [x] COLOR_* макросы в ui_theme.h перенаправлены на ui_token_*()
-      функции. Старые экраны (scr_settings, scr_diagnostics, scr_alarms,
-      scr_parameters, ui_common::alarm_bar/nav_bar) теперь автоматически
-      адаптируются под активную light/dark тему. Visual consistency
-      достигнута без полного rewrite'а 913 строк.
-- [ ] (Опционально, низкий приоритет) Полная перерисовка scr_settings/
-      diagnostics под layout из proto/settings.html и proto/debug.html
-      (220px nav + content, log + 320px sidebar). Текущие версии
-      функционально полноценны, отличаются только versткой.
+      функции. Старые экраны адаптированы под активную light/dark тему.
+- [x] `scr_settings.c` переработан: все 16 полей, диапазоны S3,
+      numeric keypad, Save/Cancel, pending/confirmed/error.
+- [x] `scr_diagnostics.c`: 6 Modbus-устройств по slave-адресу,
+      MQTT + controller availability, KWS LP/HP V/A/W/kWh/°C.
 
-### Фаза 6 — runtime интеграция
-- [ ] Кнопки `[data-action]` → `ui_events.c` подписки на MQTT-команды.
-- [ ] Live-обновление значений из `plant_data_t` (уже есть refresh-таймер
-      250 ms в `ui_main.c`).
-- [ ] Локализация: `data-i18n` → ключи в `i18n/lang_strings.h`.
-- [ ] Persistence: `localStorage.theme/lang` → NVS (`nvs_worker.c`).
+### Фаза 6 — runtime интеграция ✅ основной контур
+- [x] Команды UI → `ui_events.c` и MQTT: mode, manual, silence, reset.
+- [x] Live-обновление значений из `plant_data_t` (refresh-таймер 250 ms).
+- [x] Локализация всех MQTT alarm-кодов RU/EN через `lang_alarm_text()`.
+- [x] NVS настроек только после `ro_plant/status/config/*`; offline-кэш.
+- [x] Пустой `ro_plant/command/sync` после SUBACK: полный status/config/alarms.
+- [ ] Wash elapsed/remaining: источник данных отсутствует в API, пока `--:--`.
+- [ ] Resource counters (наработка фильтра/насосов/мембран): в API отсутствуют,
+      отображаются «—», а не демонстрационные значения.
+- [ ] Persistence темы: `localStorage.theme/lang` → NVS (`nvs_worker.c`).
+- [ ] Аппаратная приёмка на стенде: Orange Pi, switch, обе ESP32,
+      безопасное отключение исполнительных механизмов.
 
 ### Фаза 7 — анимации
 - [x] Pipe-flow: marching dashes overlay (white 70% opacity) поверх

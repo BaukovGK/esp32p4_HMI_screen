@@ -55,6 +55,7 @@ const char *lang_ru_strings[STR_COUNT] = {
     [STR_BTN_START_WASHING] = "\xD0\x9F\xD0\xA0\xD0\x9E\xD0\x9C\xD0\xAB\xD0\x92\xD0\x9A\xD0\x90",           /* ПРОМЫВКА */
     [STR_BTN_CONFIRM]       = "\xD0\x9F\xD0\x9E\xD0\x94\xD0\xA2\xD0\x92\xD0\x95\xD0\xA0\xD0\x94\xD0\x98\xD0\xA2\xD0\xAC",  /* ПОДТВЕРДИТЬ */
     [STR_BTN_RESET_FAULT]   = "\xD0\xA1\xD0\x91\xD0\xA0\xD0\x9E\xD0\xA1",                                    /* СБРОС */
+    [STR_BTN_SILENCE]       = "ЗАГЛУШИТЬ АВАРИИ",
     [STR_BTN_APPLY]         = "\xD0\x9F\xD0\xA0\xD0\x98\xD0\x9C\xD0\x95\xD0\x9D\xD0\x98\xD0\xA2\xD0\xAC",  /* ПРИМЕНИТЬ */
 
     /* Labels - equipment */
@@ -109,6 +110,9 @@ const char *lang_ru_strings[STR_COUNT] = {
     [STR_DIAG_HEAP_MIN]     = "\xD0\x9C\xD0\xB8\xD0\xBD. \xD0\xBF\xD0\xB0\xD0\xBC\xD1\x8F\xD1\x82\xD1\x8C",           /* Мин. память */
     [STR_DIAG_UPTIME]       = "\xD0\x92\xD1\x80\xD0\xB5\xD0\xBC\xD1\x8F \xD1\x80\xD0\xB0\xD0\xB1\xD0\xBE\xD1\x82\xD1\x8B",  /* Время работы */
     [STR_DIAG_MQTT_STATUS]  = "\xD0\xA1\xD1\x82\xD0\xB0\xD1\x82\xD1\x83\xD1\x81 MQTT",                  /* Статус MQTT */
+    [STR_DIAG_MQTT_BROKER]  = "MQTT-брокер",
+    [STR_DIAG_CONTROLLER]   = "Контроллер",
+    [STR_DIAG_POWER]        = "ЭНЕРГИЯ (KWS-306L)",
     [STR_DIAG_MODBUS]       = "Modbus",
 
     /* Status */
@@ -195,3 +199,65 @@ const char *lang_ru_strings[STR_COUNT] = {
 
 _Static_assert(sizeof(lang_ru_strings) / sizeof(lang_ru_strings[0]) == STR_COUNT,
                "lang_ru_strings size mismatch with str_id_t");
+
+#include <string.h>
+
+typedef struct {
+    const char *code;
+    const char *text;
+} alarm_text_t;
+
+static const alarm_text_t ALARM_TEXTS[] = {
+    {"ESTOP", "Аварийный стоп"},
+    {"SOURCE_EMPTY", "Исходная ёмкость пуста"},
+    {"INTERM_EMPTY", "Промежуточная ёмкость пуста"},
+    {"P1_HIGH", "Высокое давление P1"},
+    {"P3_HIGH", "Высокое давление P3"},
+    {"P4_HIGH", "Высокое давление P4"},
+    {"T_HIGH", "Перегрев"},
+    {"FILTER_DP", "Засорение фильтра"},
+    {"PUMP1_TIMEOUT", "Таймаут подтверждения насоса подачи"},
+    {"PUMP2_TIMEOUT", "Таймаут подтверждения насоса 1-й ст."},
+    {"PUMP3_TIMEOUT", "Таймаут подтверждения насоса 2-й ст."},
+    {"SENSOR_P1", "Неисправность датчика P1"},
+    {"SENSOR_P2", "Неисправность датчика P2"},
+    {"SENSOR_P3", "Неисправность датчика P3"},
+    {"SENSOR_P4", "Неисправность датчика P4"},
+    {"SENSOR_T", "Неисправность датчика температуры"},
+    {"MQTT_DISC", "MQTT отключён"},
+    {"MODBUS_OFF", "Modbus-устройство не отвечает"},
+    {"STATE_CHG", "Изменился режим работы"},
+    {"FAULT_RST", "Сброс аварии"},
+    {"MANUAL_DEP", "Нарушена зависимость оборудования в MANUAL"},
+    {"SYS_START", "Запуск системы"},
+    {"DO_READBACK", "Несовпадение состояния релейных выходов"},
+    {"I2C_HUNG", "Таймаут шины I2C"},
+    {"MB_LOCK_HUNG", "Таймаут блокировки данных Modbus"},
+    {"UNEXP_RST", "Неожиданная перезагрузка"},
+    {"RST_DURING_OP", "Перезагрузка во время работы"},
+    {"STEP_TIMEOUT", "Таймаут шага AUTO"},
+    {"LOW_HEAP", "Мало свободной памяти"},
+    {"PUMP_LP_NO_I", "Нет тока насоса НД"},
+    {"PUMP_HP_NO_I", "Нет тока насоса ВД"},
+    {"PUMP_LP_OVT", "Перегрев насоса НД"},
+    {"PUMP_HP_OVT", "Перегрев насоса ВД"},
+    {"KWS_V_OOR", "Напряжение KWS вне допуска"},
+    {"KWS_OFFLINE", "Счётчик KWS не отвечает"},
+    {"DEV_CHK_FAIL", "Ошибка проверки Modbus-устройств"},
+    {"AI_BAD_MODE", "Канал AI не в режиме 4-20 мА"},
+    {"AI_WRONG_ADDR", "Неверный Modbus-адрес AI"},
+    {"AI_VER_MISMATCH", "Неожиданная версия прошивки AI"},
+    {"AI_RANGE_OOR", "Значение AI вне диапазона"},
+    {"SL21_RANGE_OOR", "Измерение СЛ21 вне диапазона"},
+    {"URZH_RANGE_OOR", "Измерение УРЖ2КМ вне диапазона"},
+    {"KWS_RANGE_OOR", "Измерение KWS вне диапазона"},
+};
+
+const char *lang_ru_alarm_text(const char *code)
+{
+    if (!code) return "";
+    for (size_t i = 0; i < sizeof(ALARM_TEXTS) / sizeof(ALARM_TEXTS[0]); i++) {
+        if (strcmp(ALARM_TEXTS[i].code, code) == 0) return ALARM_TEXTS[i].text;
+    }
+    return code;
+}

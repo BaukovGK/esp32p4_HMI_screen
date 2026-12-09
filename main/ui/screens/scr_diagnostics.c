@@ -7,8 +7,9 @@
  *     - Header: "Журнал событий"
  *     - Scrollable list of alarm rows (time, msg, badge)
  *   Right column (320 px):
- *     - Card: Диагностика (uptime, heap, mqtt status)
- *     - Card: Modbus устройства (table with status badges)
+ *     - Card: Диагностика (uptime, heap, MQTT + controller availability)
+ *     - Card: Modbus устройства (status by slave address)
+ *     - Card: KWS-306L LP/HP (V/A/W/kWh/°C)
  */
 
 #include "scr_diagnostics.h"
@@ -34,6 +35,8 @@ typedef struct {
     lv_obj_t *lbl_heap_free;
     lv_obj_t *lbl_heap_min;
     lv_obj_t *lbl_mqtt_status;
+    lv_obj_t *lbl_controller_status;
+    lv_obj_t *power_value[2][5];
     lv_obj_t *mb_badge[MB_DEVICE_COUNT];
     lv_obj_t *mb_err[MB_DEVICE_COUNT];
 } debug_widgets_t;
@@ -136,7 +139,7 @@ static void add_alarm_row(lv_obj_t *list, const alarm_entry_t *a)
 
     /* Time (uptime → HH:MM:SS). */
     char tbuf[12];
-    int total_s = (int)(a->ts / 1000000);
+    int total_s = (int)a->ts;
     snprintf(tbuf, sizeof(tbuf), "%02d:%02d:%02d",
              (total_s / 3600) % 24, (total_s / 60) % 60, total_s % 60);
     lv_obj_t *time_lbl = lv_label_create(row);
@@ -147,7 +150,7 @@ static void add_alarm_row(lv_obj_t *list, const alarm_entry_t *a)
 
     /* Category + code. */
     char mbuf[80];
-    snprintf(mbuf, sizeof(mbuf), "%s — %s", cat_badge_text(a->cat), a->code);
+    snprintf(mbuf, sizeof(mbuf), "%s — %s", cat_badge_text(a->cat), lang_alarm_text(a->code));
     lv_obj_t *msg = lv_label_create(row);
     lv_label_set_text(msg, mbuf);
     lv_obj_set_style_text_color(msg, ui_token_text_primary(), 0);
@@ -280,22 +283,36 @@ lv_obj_t *scr_diagnostics_create(lv_obj_t *parent)
     int right_x = PAGE_PAD + LEFT_W + COL_GAP;
     int right_y = PAGE_PAD;
 
-    int diag_h = 260;
+    int diag_h = 180;
     lv_obj_t *diag_card = make_card(root, right_x, right_y, RIGHT_W, diag_h,
                                      "ДИАГНОСТИКА");
     make_kv_row(diag_card, "Прошивка", "v1.0.0-dev");
-    make_kv_row(diag_card, "Контроллер", "—");
+    w->lbl_controller_status = make_kv_row(diag_card, lang_str(STR_DIAG_CONTROLLER), "—");
     w->lbl_uptime    = make_kv_row(diag_card, "Uptime",       "00:00:00");
     w->lbl_heap_free = make_kv_row(diag_card, "Heap свободно", "0 B");
     w->lbl_heap_min  = make_kv_row(diag_card, "Heap мин.",     "0 B");
-    w->lbl_mqtt_status = make_kv_row(diag_card, "MQTT", "—");
+    w->lbl_mqtt_status = make_kv_row(diag_card, lang_str(STR_DIAG_MQTT_BROKER), "—");
 
     right_y += diag_h + UI_GAP_MD;
-    int mb_h = INNER_H - diag_h - UI_GAP_MD;
+    int mb_h = 190;
     lv_obj_t *mb_card = make_card(root, right_x, right_y, RIGHT_W, mb_h,
                                    "MODBUS УСТРОЙСТВА");
     for (int i = 0; i < MB_DEVICE_COUNT; i++) {
         create_mb_row(mb_card, i, w);
+    }
+
+    right_y += mb_h + UI_GAP_MD;
+    int power_h = INNER_H - diag_h - mb_h - 2 * UI_GAP_MD;
+    lv_obj_t *power_card = make_card(root, right_x, right_y, RIGHT_W, power_h,
+                                      lang_str(STR_DIAG_POWER));
+    static const char *power_keys[2][5] = {
+        { "LP V", "LP I", "LP P", "LP E", "LP T" },
+        { "HP V", "HP I", "HP P", "HP E", "HP T" },
+    };
+    for (int pump = 0; pump < 2; pump++) {
+        for (int field = 0; field < 5; field++) {
+            w->power_value[pump][field] = make_kv_row(power_card, power_keys[pump][field], "—");
+        }
     }
 
     return root;
@@ -333,21 +350,55 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
         lv_obj_set_style_text_color(w->lbl_mqtt_status,
             data->mqtt_connected ? ui_token_success() : ui_token_danger(), 0);
     }
+    if (w->lbl_controller_status) {
+        bool online = data->mqtt_connected && data->controller_online;
+        lv_label_set_text(w->lbl_controller_status, online ? "Online" : "Offline");
+        lv_obj_set_style_text_color(w->lbl_controller_status,
+            online ? ui_token_success() : ui_token_danger(), 0);
+    }
 
-    /* Modbus device status. */
+    static const char *units[] = { "V", "A", "W", "kWh", "°C" };
+    for (int pump = 0; pump < 2; pump++) {
+        const power_meter_data_t *pm = &data->pumps[pump];
+        const float *values[5] = {
+            &pm->voltage, &pm->current, &pm->power, &pm->energy, &pm->temperature
+        };
+        for (int field = 0; field < 5; field++) {
+            if (!w->power_value[pump][field]) continue;
+            if (!pm->online || isnan(*values[field])) {
+                snprintf(buf, sizeof(buf), "—");
+            } else {
+                snprintf(buf, sizeof(buf), "%.1f %s", *values[field], units[field]);
+            }
+            lv_label_set_text(w->power_value[pump][field], buf);
+            lv_obj_set_style_text_color(w->power_value[pump][field],
+                pm->online ? ui_token_text_primary() : ui_token_text_muted(), 0);
+        }
+    }
+
+    /* Modbus device status сопоставляется по slave-адресу, не по позиции. */
     for (int i = 0; i < MB_DEVICE_COUNT && i < DIAG_MAX_MB_DEVICES; i++) {
-        bool online = data->diagnostics.modbus_online[i];
-        uint32_t errs = data->diagnostics.modbus_errors[i];
+        int found = -1;
+        for (int j = 0; j < data->diagnostics.modbus_count; j++) {
+            if (data->diagnostics.modbus_addr[j] == MB_DEVICES[i].addr) {
+                found = j;
+                break;
+            }
+        }
+        bool online = found >= 0 && data->diagnostics.modbus_online[found];
+        uint32_t errs = found >= 0 ? data->diagnostics.modbus_errors[found] : 0;
         if (w->mb_badge[i]) {
             lv_obj_set_style_bg_color(w->mb_badge[i],
-                online ? (errs > 0 ? ui_token_warning() : ui_token_success())
-                       : ui_token_danger(), 0);
+                found < 0 ? ui_token_text_muted()
+                          : (online ? (errs > 0 ? ui_token_warning() : ui_token_success())
+                                    : ui_token_danger()), 0);
         }
         if (w->mb_err[i]) {
-            snprintf(buf, sizeof(buf), "%" PRIu32, errs);
+            if (found < 0) snprintf(buf, sizeof(buf), "—");
+            else           snprintf(buf, sizeof(buf), "%" PRIu32, errs);
             lv_label_set_text(w->mb_err[i], buf);
             lv_obj_set_style_text_color(w->mb_err[i],
-                errs > 0 ? ui_token_warning() : ui_token_text_secondary(), 0);
+                found >= 0 && errs > 0 ? ui_token_warning() : ui_token_text_secondary(), 0);
         }
     }
 }

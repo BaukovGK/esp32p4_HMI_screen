@@ -574,9 +574,9 @@ void scr_washing_update(lv_obj_t *container, const plant_data_t *data, uint32_t 
     }
 
     /* Equipment status — по DI/DO битам. */
-    update_status_badge(w->eq_pump_pre_badge, (data->di & DI_PUMP1_RUN) != 0);
-    update_status_badge(w->eq_pump_st1_badge, (data->di & DI_PUMP2_RUN) != 0);
-    update_status_badge(w->eq_pump_st2_badge, (data->di & DI_PUMP3_RUN) != 0);
+    update_status_badge(w->eq_pump_pre_badge, (data->di & DI_PUMP1_CONF) != 0);
+    update_status_badge(w->eq_pump_st1_badge, (data->di & DI_PUMP2_CONF) != 0);
+    update_status_badge(w->eq_pump_st2_badge, (data->di & DI_PUMP3_CONF) != 0);
     update_status_badge(w->eq_doser_badge,    data->doser.enabled);
     /* Нагреватель — по DO биту (TODO: уточнить какой бит). */
     update_status_badge(w->eq_heater_badge, (data->do_bits & 0x08) != 0);

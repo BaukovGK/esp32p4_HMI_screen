@@ -156,8 +156,9 @@ static void refresh_timer_cb(lv_timer_t *timer)
     uint32_t dirty = plant_data_get_and_clear_dirty();
 
     int64_t now = esp_timer_get_time();
-    bool stale = (data->last_msg_time_us > 0)
-                 && ((now - data->last_msg_time_us) > STALE_DATA_TIMEOUT_US);
+    bool stale = !data->mqtt_connected || !data->controller_online ||
+                 (data->last_msg_time_us == 0) ||
+                 ((now - data->last_msg_time_us) > STALE_DATA_TIMEOUT_US);
 
     if (s_statusbar) {
         ui_statusbar_set_stale(s_statusbar, stale);

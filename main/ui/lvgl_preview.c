@@ -47,11 +47,9 @@ void plant_data_init(void)
     s_preview_data.state    = PLANT_STATE_AUTO;
     s_preview_data.auto_sub = AUTO_SUB_RUNNING;
 
-    /* Digital I/O: tanks с водой + все 3 насоса работают.
-     * DI_SOURCE_LOW (b0) + DI_INTERM_LOW (b2) + DI_PUMP1..3_RUN (b4..b6).
-     * Биты b1 (DI_SOURCE_HIGH), b3 (DI_INTERM_HIGH), b7 (DI_PERMEATE_HIGH)
-     * специально 0 — visualizes "tank half-full" + "product not topped". */
-    s_preview_data.di      = 0x75;  /* 0111 0101 */
+    /* Digital I/O: NC-уровни с водой, E-STOP снят и все 3 контактора активны.
+     * Полные ёмкости не установлены: DI3/DI4 = 0. */
+    s_preview_data.di      = 0xF3;  /* 1111 0011 */
     s_preview_data.do_bits = 0x07;  /* pump1 + pump2 + pump3 */
 
     /* Pressure P1..P4 (bar) */
@@ -69,10 +67,11 @@ void plant_data_init(void)
     s_preview_data.flow[2] = (flow_channel_t){ 2.10f, 2345.6f, true };
     s_preview_data.flow[3] = (flow_channel_t){ 0.35f,  456.7f, true };
 
-    /* Conductivity S1..S3 (uS/cm) */
+    /* Conductivity S1..S4 (uS/cm) */
     s_preview_data.conductivity[0] = (cond_channel_t){ 450.0f, 24.5f, true };
     s_preview_data.conductivity[1] = (cond_channel_t){  12.3f, 24.8f, true };
     s_preview_data.conductivity[2] = (cond_channel_t){   8.7f, 25.0f, true };
+    s_preview_data.conductivity[3] = (cond_channel_t){ 680.0f, 25.1f, true };
 
     /* Calculated telemetry */
     s_preview_data.telemetry = (telemetry_t){
@@ -87,6 +86,7 @@ void plant_data_init(void)
     /* Subsystems */
     s_preview_data.doser = (doser_status_t){ DOSER_STATE_RUNNING, true };
     s_preview_data.mqtt_connected = true;
+    s_preview_data.controller_online = true;
 
     /* Diagnostics */
     s_preview_data.diagnostics = (diagnostics_t){
@@ -98,8 +98,16 @@ void plant_data_init(void)
         .stack_process  = 2560,
         .stack_watchdog = 1024,
         .stack_mqtt     = 3072,
-        .modbus_online  = { true, true, false, true },
-        .modbus_errors  = { 0, 2, 15, 0 },
+        .modbus_count   = 6,
+        .modbus_addr    = { 1, 2, 10, 11, 20, 21 },
+        .modbus_online  = { true, true, false, true, true, true },
+        .modbus_errors  = { 0, 2, 15, 0, 0, 1 },
+    };
+    s_preview_data.pumps[0] = (power_meter_data_t){
+        230.5f, 4.21f, 970.5f, 12.34f, 38.0f, true
+    };
+    s_preview_data.pumps[1] = (power_meter_data_t){
+        219.8f, 8.40f, 1845.0f, 45.67f, 42.0f, true
     };
 
     /* Default settings */
@@ -116,7 +124,7 @@ void plant_data_init(void)
         .heat_timeout_min = 30, .supply_time_min = 20, .drain_time_min = 5,
     };
     s_preview_data.set_timeouts = (settings_timeouts_t){
-        .pump_confirm_ms = 3000, .pump_ramp_ms = 15000,
+        .pump_confirm_ms = 3000, .pump_ramp_ms = 15000, .step_timeout_s = 60,
     };
 }
 
@@ -185,17 +193,46 @@ power_meter_data_t plant_data_get_power_hp(void)
 }
 
 /* NVS save stubs (no-op in preview) */
-void plant_data_save_settings_pressure(const settings_pressure_t *s)  { (void)s; }
-void plant_data_save_settings_doser(const settings_doser_t *s)        { (void)s; }
-void plant_data_save_settings_washing(const settings_washing_t *s)    { (void)s; }
-void plant_data_save_settings_timeouts(const settings_timeouts_t *s)  { (void)s; }
+void plant_data_save_settings_pressure(const settings_pressure_t *s)
+{
+    if (s) s_preview_data.set_pressure = *s;
+}
+void plant_data_save_settings_doser(const settings_doser_t *s)
+{
+    if (s) s_preview_data.set_doser = *s;
+}
+void plant_data_save_settings_washing(const settings_washing_t *s)
+{
+    if (s) s_preview_data.set_washing = *s;
+}
+void plant_data_save_settings_timeouts(const settings_timeouts_t *s)
+{
+    if (s) s_preview_data.set_timeouts = *s;
+}
+
+void plant_data_settings_begin(uint32_t section_mask)
+{
+    s_preview_data.settings_pending |= section_mask & SETTINGS_ALL;
+    s_preview_data.settings_error &= ~(section_mask & SETTINGS_ALL);
+    s_preview_data.settings_pending_since_ms = lv_tick_get();
+}
+void plant_data_settings_confirm(uint32_t section_mask)
+{
+    s_preview_data.settings_pending &= ~(section_mask & SETTINGS_ALL);
+    s_preview_data.settings_error &= ~(section_mask & SETTINGS_ALL);
+}
+void plant_data_settings_error(uint32_t section_mask)
+{
+    s_preview_data.settings_pending &= ~(section_mask & SETTINGS_ALL);
+    s_preview_data.settings_error |= section_mask & SETTINGS_ALL;
+}
 
 /* ================================================================
  *  Stub: alarm_ring (static mock alarms)
  * ================================================================ */
 
 static alarm_entry_t s_mock_alarms[] = {
-    { 1, 1000, ALARM_CAT_WARNING,  "FILTER_DP_HIGH", 1.2f, true  },
+    { 1, 1000, ALARM_CAT_WARNING,  "FILTER_DP", 1.2f, true  },
     { 2,  900, ALARM_CAT_ALARM,    "P3_HIGH",       36.5f, true  },
     { 3,  800, ALARM_CAT_INFO,     "MQTT_RECONNECT",  NAN, false },
 };
@@ -228,22 +265,42 @@ void alarm_ring_clear(void) { }
  *  Stub: MQTT publish functions (no-op in preview)
  * ================================================================ */
 
+bool plant_data_get_controller_online(void)       { return s_preview_data.controller_online; }
+bool mqtt_client_is_connected(void)              { return s_preview_data.mqtt_connected; }
 esp_err_t mqtt_publish_mode_cmd(const char *cmd) { (void)cmd; return 0; }
 esp_err_t mqtt_publish_pump_mask(uint8_t mask)   { (void)mask; return 0; }
 esp_err_t mqtt_publish_doser_enable(bool en)     { (void)en; return 0; }
 esp_err_t mqtt_publish_heater(bool on)           { (void)on; return 0; }
+esp_err_t mqtt_publish_sync_request(void)         { return 0; }
+esp_err_t mqtt_publish_silence(void)              { return 0; }
 
 esp_err_t mqtt_publish_settings_pressure(const settings_pressure_t *s)
-{ (void)s; return 0; }
+{
+    if (s) s_preview_data.set_pressure = *s;
+    plant_data_settings_confirm(SETTINGS_PRESSURE);
+    return 0;
+}
 
 esp_err_t mqtt_publish_settings_doser(const settings_doser_t *s)
-{ (void)s; return 0; }
+{
+    if (s) s_preview_data.set_doser = *s;
+    plant_data_settings_confirm(SETTINGS_DOSER);
+    return 0;
+}
 
 esp_err_t mqtt_publish_settings_washing(const settings_washing_t *s)
-{ (void)s; return 0; }
+{
+    if (s) s_preview_data.set_washing = *s;
+    plant_data_settings_confirm(SETTINGS_WASHING);
+    return 0;
+}
 
 esp_err_t mqtt_publish_settings_timeouts(const settings_timeouts_t *s)
-{ (void)s; return 0; }
+{
+    if (s) s_preview_data.set_timeouts = *s;
+    plant_data_settings_confirm(SETTINGS_TIMEOUTS);
+    return 0;
+}
 
 /* ================================================================
  *  Screen navigation (simplified version of ui_main.c)

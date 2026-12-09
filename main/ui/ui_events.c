@@ -226,6 +226,15 @@ void ui_evt_confirm_wash(lv_event_t *e)
     mqtt_publish_mode_cmd("confirm_wash");
 }
 
+/** Глушение buzzer до следующего изменения списка аварий */
+void ui_evt_silence(lv_event_t *e)
+{
+    if (!check_cooldown()) return;
+    (void)e;
+    ESP_LOGI(TAG, "CMD: silence");
+    mqtt_publish_silence();
+}
+
 /** Сброс аварии -- отправляется немедленно, без диалога */
 void ui_evt_reset_fault(lv_event_t *e)
 {

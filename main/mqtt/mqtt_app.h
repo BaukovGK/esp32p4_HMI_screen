@@ -17,6 +17,7 @@
 #else
 typedef int esp_err_t;
 #define ESP_OK 0
+#define ESP_FAIL 1
 #endif
 
 #include "plant_data.h"
@@ -45,6 +46,12 @@ esp_err_t mqtt_publish_doser_enable(bool enabled);
 
 /** Отправка команды включения/выключения нагревателя */
 esp_err_t mqtt_publish_heater(bool on);
+
+/** Запрос полного снимка состояния, настроек и активных аварий */
+esp_err_t mqtt_publish_sync_request(void);
+
+/** Глушение звуковой сигнализации контроллера */
+esp_err_t mqtt_publish_silence(void);
 
 /* Публикация настроек (уставок) */
 

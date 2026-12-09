@@ -140,17 +140,19 @@ typedef struct {
     uint32_t stack_process;          // Остаток стека задачи Process, байт
     uint32_t stack_watchdog;         // Остаток стека задачи Watchdog, байт
     uint32_t stack_mqtt;             // Остаток стека задачи MQTT, байт
-    uint32_t modbus_errors[DIAG_MAX_MB_DEVICES];  // Счётчики ошибок по каждому Modbus-устройству
-    bool     modbus_online[DIAG_MAX_MB_DEVICES];  // Статус связи с каждым Modbus-устройством
+    uint8_t  modbus_count;                      // Фактическое число устройств в снимке
+    uint8_t  modbus_addr[DIAG_MAX_MB_DEVICES];   // Slave-адреса из diagnostics.modbus[]
+    uint32_t modbus_errors[DIAG_MAX_MB_DEVICES]; // Счётчики ошибок по каждому Modbus-устройству
+    bool     modbus_online[DIAG_MAX_MB_DEVICES]; // Статус связи с каждым Modbus-устройством
     uint32_t wdt_stale;              // Битовая маска: какие задачи не отвечают WDT
 } diagnostics_t;
 
 /** Запись журнала аварий */
 typedef struct {
     uint32_t         id;        // Уникальный идентификатор аварии
-    int64_t          ts;        // Временная метка (uptime контроллера), мкс
+    int64_t          ts;        // Временная метка (uptime контроллера), секунды
     alarm_category_t cat;       // Категория: INFO / WARNING / ALARM / CRITICAL
-    char             code[24];  // Код аварии (например "ESTOP", "P1_HIGH", "SOURCE_EMPTY")
+    char             code[40];  // Полный код аварии контроллера без усечения
     float            value;     // Значение датчика в момент срабатывания
     bool             active;    // true = авария активна, false = квитирована/снята
 } alarm_entry_t;
@@ -186,7 +188,15 @@ typedef struct {
 typedef struct {
     int pump_confirm_ms;    // Таймаут подтверждения запуска насоса, мс
     int pump_ramp_ms;       // Время разгона (набора давления), мс
+    int step_timeout_s;     // Максимальная длительность подсостояния AUTO, с
 } settings_timeouts_t;
+
+/* ---- Состояние применения уставок ---- */
+#define SETTINGS_PRESSURE  (1u << 0)
+#define SETTINGS_DOSER     (1u << 1)
+#define SETTINGS_WASHING   (1u << 2)
+#define SETTINGS_TIMEOUTS  (1u << 3)
+#define SETTINGS_ALL       (0x0Fu)
 
 /* ---- Главная структура данных установки ---- */
 
@@ -238,6 +248,11 @@ typedef struct {
     settings_washing_t  set_washing;    // Уставки промывки
     settings_timeouts_t set_timeouts;   // Уставки таймаутов
 
+    /* Состояние отправки настроек: подтверждение приходит только по MQTT. */
+    uint32_t settings_pending;          // SETTINGS_* — ожидают status/config
+    uint32_t settings_error;            // SETTINGS_* — publish/ack ошибка
+    int64_t settings_pending_since_ms;  // Начало ожидания ack
+
     /**
      * Грязные флаги (dirty flags).
      * Битовая маска: MQTT-сеттеры устанавливают биты при записи данных,
@@ -263,15 +278,16 @@ typedef struct {
 #define DIRTY_SETTINGS      (1u << 12)  // Изменились локально-кэшированные уставки
 #define DIRTY_ALL           (0x1FFFu)   // Все флаги (биты 0..12)
 
-/* DI — Цифровые входы (битовые маски) */
-#define DI_SOURCE_LOW    (1u << 0)   /* DI1: нижний уровень исходной ёмкости  */
-#define DI_SOURCE_HIGH   (1u << 1)   /* DI2: верхний уровень исходной ёмкости */
-#define DI_INTERM_LOW    (1u << 2)   /* DI3: нижний уровень промежуточной     */
-#define DI_INTERM_HIGH   (1u << 3)   /* DI4: верхний уровень промежуточной    */
-#define DI_PUMP1_RUN     (1u << 4)   /* DI5: подтверждение работы насоса 1    */
-#define DI_PUMP2_RUN     (1u << 5)   /* DI6: подтверждение работы насоса 2    */
-#define DI_PUMP3_RUN     (1u << 6)   /* DI7: подтверждение работы насоса 3    */
-#define DI_PERMEATE_HIGH (1u << 7)   /* DI8: верхний уровень ёмкости пермеата */
+/* DI — семантика и битовые маски совпадают с ESP32-S3 board_config.h.
+ * NC: 1 = норма/есть вода, 0 = пусто/E-STOP. NO: 1 = уровень/контактор активен. */
+#define DI_SOURCE_NOT_EMPTY  (1u << 0)  /* DI1: NC, 0 = исходная ёмкость пуста */
+#define DI_INTERM_NOT_EMPTY  (1u << 1)  /* DI2: NC, 0 = промежуточная пуста */
+#define DI_INTERM_FULL       (1u << 2)  /* DI3: NO, 1 = промежуточная полна */
+#define DI_PERMEATE_FULL     (1u << 3)  /* DI4: NO, 1 = пермеатная полна */
+#define DI_ESTOP_OK          (1u << 4)  /* DI5: NC, 0 = аварийный стоп */
+#define DI_PUMP1_CONF        (1u << 5)  /* DI6: NO, 1 = контактор подачи включён */
+#define DI_PUMP2_CONF        (1u << 6)  /* DI7: NO, 1 = контактор 1-й ст. включён */
+#define DI_PUMP3_CONF        (1u << 7)  /* DI8: NO, 1 = контактор 2-й ст. включён */
 
 /* DO — Цифровые выходы (битовые маски) */
 #define DO_PUMP1         (1u << 0)   /* Подающий насос    */
@@ -300,6 +316,13 @@ void plant_data_save_settings_washing(const settings_washing_t *s);
 
 /** Сохранить уставки таймаутов в NVS и обновить кэш в plant_data */
 void plant_data_save_settings_timeouts(const settings_timeouts_t *s);
+
+/** Начать ожидание подтверждения настроек после успешного MQTT publish. */
+void plant_data_settings_begin(uint32_t section_mask);
+/** Подтвердить секцию после получения status/config/<section>. */
+void plant_data_settings_confirm(uint32_t section_mask);
+/** Зафиксировать ошибку отправки или таймаут подтверждения. */
+void plant_data_settings_error(uint32_t section_mask);
 
 /**
  * Захват мьютекса для пакетного чтения (UI-задача).

@@ -15,6 +15,7 @@
 #include "ui_sensor_modal.h"
 #include "ui_modal.h"
 #include "ui_tokens.h"
+#include "plant_data.h"
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -142,6 +143,16 @@ static const sensor_meta_t SENSOR_META[] = {
         .location_ru = "труба мембрана 2 - чистая ёмкость",
         .location_en = "membrane 2 to product tank pipe",
     },
+    {
+        .tag = "S4", .tag_alt = "\xCF\x83" "4",
+        .name_ru = "Проводимость концентрата",
+        .name_en = "Concentrate conductivity",
+        .unit = "uS/cm", .range_min = 0, .range_max = 2000,
+        .warn_at = NAN, .alarm_at = NAN,
+        .modbus = "Slave 11 (SL21 #2) / CONC",
+        .location_ru = "дренажная линия концентрата",
+        .location_en = "concentrate drain line",
+    },
 };
 
 #define SENSOR_META_COUNT (sizeof(SENSOR_META) / sizeof(SENSOR_META[0]))
@@ -162,11 +173,31 @@ static const sensor_meta_t *find_meta(const char *tag)
 
 /* ─── классификация состояния по порогам ──────────────────────────── */
 
+static void resolve_thresholds(const sensor_meta_t *m, float *warn, float *alarm)
+{
+    *warn = m->warn_at;
+    *alarm = m->alarm_at;
+    if (plant_data_lock(10)) {
+        const plant_data_t *data = plant_data_get();
+        if (strcmp(m->tag, "P1") == 0) *alarm = data->set_pressure.p1_max;
+        else if (strcmp(m->tag, "P3") == 0) *alarm = data->set_pressure.p3_max;
+        else if (strcmp(m->tag, "P4") == 0) *alarm = data->set_pressure.p4_max;
+        if (strcmp(m->tag, "P1") == 0 || strcmp(m->tag, "P3") == 0 ||
+            strcmp(m->tag, "P4") == 0) {
+            *warn = *alarm * 0.9f;
+        }
+        plant_data_unlock();
+    }
+}
+
 static ui_modal_state_t classify(float value, const sensor_meta_t *m)
 {
     if (isnan(value)) return UI_MODAL_STATE_OFFLINE;
-    if (!isnan(m->alarm_at) && value >= m->alarm_at) return UI_MODAL_STATE_DANGER;
-    if (!isnan(m->warn_at)  && value >= m->warn_at)  return UI_MODAL_STATE_WARN;
+
+    float warn, alarm;
+    resolve_thresholds(m, &warn, &alarm);
+    if (!isnan(alarm) && value >= alarm) return UI_MODAL_STATE_DANGER;
+    if (!isnan(warn)  && value >= warn)  return UI_MODAL_STATE_WARN;
     return UI_MODAL_STATE_OK;
 }
 
@@ -224,21 +255,21 @@ void ui_sensor_modal_show(const char *tag, float value)
     /* ─── Section 2: УСТАВКИ ─────────────────────────────────── */
     lv_obj_t *s2 = ui_modal_add_section(body, "УСТАВКИ");
     char buf[64];
+    float warn, alarm;
+    resolve_thresholds(m, &warn, &alarm);
 
-    if (!isnan(m->warn_at)) {
-        snprintf(buf, sizeof(buf), "< %g %s", m->warn_at, m->unit);
+    if (!isnan(warn)) {
+        snprintf(buf, sizeof(buf), "< %g %s", warn, m->unit);
         ui_modal_add_prop_row(s2, "Норма", buf);
         snprintf(buf, sizeof(buf), "%g-%g %s",
-                 m->warn_at,
-                 isnan(m->alarm_at) ? m->range_max : m->alarm_at,
-                 m->unit);
+                 warn, isnan(alarm) ? m->range_max : alarm, m->unit);
         ui_modal_add_prop_row(s2, "Предупреждение", buf);
     } else {
         snprintf(buf, sizeof(buf), "< %g %s", m->range_max, m->unit);
         ui_modal_add_prop_row(s2, "Норма", buf);
     }
-    if (!isnan(m->alarm_at)) {
-        snprintf(buf, sizeof(buf), "> %g %s", m->alarm_at, m->unit);
+    if (!isnan(alarm)) {
+        snprintf(buf, sizeof(buf), "> %g %s", alarm, m->unit);
         ui_modal_add_prop_row(s2, "АВАРИЯ", buf);
     }
 

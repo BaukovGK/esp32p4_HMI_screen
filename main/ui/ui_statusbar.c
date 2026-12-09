@@ -178,7 +178,11 @@ void ui_statusbar_update(lv_obj_t *bar, const plant_data_t *data)
     if (s_sb.time_label) {
         time_t now = time(NULL);
         struct tm tm;
+#ifdef _WIN32
+        localtime_s(&tm, &now);
+#else
         localtime_r(&now, &tm);
+#endif
         char buf[16];
         snprintf(buf, sizeof(buf), "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
         lv_label_set_text(s_sb.time_label, buf);
@@ -204,7 +208,7 @@ void ui_statusbar_update(lv_obj_t *bar, const plant_data_t *data)
              * запись (индексируется по приоритету категории внутри ring'а). */
             alarm_entry_t worst;
             if (alarm_ring_get_active(&worst, 1) > 0) {
-                lv_label_set_text(s_sb.status_label, worst.code);
+                lv_label_set_text(s_sb.status_label, lang_alarm_text(worst.code));
                 lv_color_t color;
                 switch (worst.cat) {
                 case ALARM_CAT_CRITICAL:

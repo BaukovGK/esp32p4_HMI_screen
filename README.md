@@ -135,9 +135,14 @@ app_main()
 |-------------|-------|----------|
 | HMI <- PLC | `ro_plant/status/#` | Состояние, I/O, датчики, телеметрия |
 | HMI <- PLC | `ro_plant/alarms` | Аварийные сообщения (JSON) |
-| HMI -> PLC | `ro_plant/command/{mode,pump,doser,heater}` | Команды управления |
+| HMI <- PLC | `ro_plant/status/config/{pressure,doser,washing,timeouts}` | Подтверждённые уставки (retained) |
+| HMI -> PLC | `ro_plant/command/{mode,pump,doser,heater,silence,sync}` | Команды управления и полная синхронизация |
 | HMI -> PLC | `ro_plant/settings/{pressure,doser,washing,timeouts}` | Уставки |
 | HMI (LWT) | `ro_hmi/availability` | online / offline (retained) |
+
+`sync` отправляется с пустым payload после подтверждения подписок и возвращает полный status, config и активные аварии. Настройки сохраняются в локальный NVS только после соответствующего `status/config/<section>`, а не сразу после publish. `timeouts` включает `step_timeout_s`.
+
+MQTT username/password задаются через `menuconfig` → `RO HMI Configuration` → `MQTT Settings`; пустой username означает анонимное подключение. Реальные секреты не коммитятся.
 
 Подробное описание MQTT: см. `docs/mqtt_config.md` и `docs/hmi_data_config.md`.
 

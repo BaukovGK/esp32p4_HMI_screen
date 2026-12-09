@@ -58,6 +58,7 @@ typedef enum {
     STR_BTN_START_WASHING,  // Запуск промывки
     STR_BTN_CONFIRM,        // Подтвердить действие
     STR_BTN_RESET_FAULT,    // Сброс аварии
+    STR_BTN_SILENCE,        // Заглушить звуковую сигнализацию
     STR_BTN_APPLY,          // Применить настройки
 
     /* Метки оборудования на мнемосхеме */
@@ -112,6 +113,9 @@ typedef enum {
     STR_DIAG_HEAP_MIN,     // Минимальная свободная память за сессию
     STR_DIAG_UPTIME,       // Время работы с момента включения
     STR_DIAG_MQTT_STATUS,  // Состояние MQTT-подключения
+    STR_DIAG_MQTT_BROKER,  // MQTT-брокер
+    STR_DIAG_CONTROLLER,   // Доступность контроллера
+    STR_DIAG_POWER,        // Электропитание KWS-306L
     STR_DIAG_MODBUS,       // Состояние шины Modbus
 
     /* Статусные строки */
