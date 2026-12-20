@@ -1,9 +1,9 @@
 # ТЗ: переделка UI HMI-панели RO-установки
 
 > **Статус:** утверждено к реализации (на базе ответов в `UI_DESIGN_BRIEF.md`).
-> **Целевая платформа:** Waveshare ESP32-P4-NANO + 10.1″ IPS 1280×800 (landscape).
+> **Целевая платформа:** Комплект Waveshare ESP32-P4-NANO + 10.1″ IPS DSI LCD 1280×800 (landscape); питание от шины 24 В DC (`Mean Well DRA-60-24`) через понижающий DC-DC 24 В → 5 В, комплектный PoE-модуль не используется.
 > **Стек:** ESP-IDF 5.4.4 + LVGL 9.2 + esp_lvgl_port.
-> **Связь с контроллером:** MQTT через хаб (Mosquitto на Orange Pi).
+> **Связь с контроллером:** Ethernet (без PoE) → MQTT через хаб (Mosquitto на **Orange Pi 5**, БП `Mean Well MDR-40-5` 5 В / 6 А) ↔ ПЛК `Waveshare ESP32-S3-POE-ETH-8DI-8RO` (24 В DC, без PoE).
 >
 > **Документы:**
 > - `UI_DESIGN_BRIEF.md` — заполненный brief (источник этого ТЗ)

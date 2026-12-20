@@ -15,7 +15,7 @@ menu "RO HMI Configuration"
             string "MQTT Broker URI"
             default "mqtt://192.168.1.1:1883"
             help
-                URI of the MQTT broker (Mosquitto on Orange Pi).
+                URI of the MQTT broker (Mosquitto on Orange Pi 5).
 
         config MQTT_CLIENT_ID
             string "MQTT Client ID"

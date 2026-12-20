@@ -36,11 +36,11 @@ RO HMI Configuration
 
 | Параметр | Макрос в коде | Тип | Значение по умолчанию | Описание |
 |----------|---------------|-----|----------------------|----------|
-| MQTT Broker URI | `CONFIG_MQTT_BROKER_URI` | string | `mqtt://192.168.1.1:1883` | URI MQTT-брокера (Mosquitto на Orange Pi) |
+| MQTT Broker URI | `CONFIG_MQTT_BROKER_URI` | string | `mqtt://192.168.1.1:1883` | URI MQTT-брокера (Mosquitto на Orange Pi 5) |
 | MQTT Client ID | `CONFIG_MQTT_CLIENT_ID` | string | `ro_hmi` | Идентификатор MQTT-клиента |
 
 **Примечания:**
-- URI MQTT-брокера указывает на Orange Pi с Mosquitto по адресу 192.168.1.1, порт 1883 (стандартный)
+- URI MQTT-брокера указывает на сервер Orange Pi 5 с Mosquitto по адресу 192.168.1.1, порт 1883 (стандартный)
 - Client ID `ro_hmi` должен быть уникальным среди всех MQTT-клиентов в сети
 - Поддерживаются схемы: `mqtt://` (TCP), `mqtts://` (TLS), `ws://` (WebSocket)
 
@@ -84,7 +84,7 @@ esp_eth_phy_new_ip101(..., CONFIG_ETH_PHY_ADDR, ...);
 ## Сетевая архитектура
 
 ```
-ESP32-P4 (HMI дисплей)                    Orange Pi (брокер)
+ESP32-P4-NANO (HMI дисплей)               Orange Pi 5 (брокер)
      |                                          |
      +-- Ethernet PHY (MDIO: GPIO31/52)         |
      |       |                                  |
@@ -92,7 +92,7 @@ ESP32-P4 (HMI дисплей)                    Orange Pi (брокер)
      |                                          |
      +-- MQTT Client (ro_hmi) ---- TCP:1883 --> MQTT Broker (Mosquitto)
              |                                  |
-             +-- Подписка: ro_plant/status/#    +-- ESP32-S3 (основной контроллер)
+             +-- Подписка: ro_plant/status/#    +-- ESP32-S3-POE-ETH-8DI-8RO (основной контроллер)
              +-- Подписка: ro_plant/alarms      |     публикует данные
              +-- Публикация: ro_plant/command/* |
 ```
