@@ -13,10 +13,13 @@
 #include "mqtt_topics.h"
 #include "mqtt_parser.h"
 #include "plant_data.h"
+#include "hmi_config.h"
 #include "ota_hmi.h"
 #include "eth_init.h"
 #include "cJSON.h"
 #include "mqtt_client.h"  /* ESP-IDF MQTT client API */
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
 #include "esp_log.h"
 #include "esp_mac.h"       /* для esp_read_mac */
 #include "esp_timer.h"
@@ -28,6 +31,8 @@ static const char *TAG = "mqtt_app";
 
 /** Дескриптор MQTT-клиента ESP-IDF (NULL если не инициализирован) */
 static esp_mqtt_client_handle_t s_client = NULL;
+static SemaphoreHandle_t        s_client_lock = NULL;
+static hmi_net_config_t         s_active_net_cfg;
 
 /* ---- Состояние подписок (H1: диагностика ACL-deny на брокере) ---- */
 /** Количество subscribe()-вызовов в CONNECTED, ещё не подтверждённых SUBSCRIBED. */
@@ -376,8 +381,12 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
  *
  * @return ESP_OK при успехе, ESP_FAIL если инициализация не удалась
  */
-esp_err_t mqtt_client_start(void)
+static esp_err_t mqtt_client_start_locked(void)
 {
+    if (s_client) {
+        return ESP_OK;
+    }
+
     /* Построить уникальный client_id на основе MAC (M_c4) */
     uint8_t mac[6];
     esp_err_t ret = esp_read_mac(mac, ESP_MAC_BASE);
@@ -390,11 +399,14 @@ esp_err_t mqtt_client_start(void)
     static char s_client_id[32];
     snprintf(s_client_id, sizeof(s_client_id), "ro_hmi_%02x%02x%02x",
              mac[3], mac[4], mac[5]);
-    ESP_LOGI(TAG, "MQTT client_id=%s (from MAC %02x:%02x:%02x:%02x:%02x:%02x)",
-             s_client_id, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+
+    hmi_config_get(&s_active_net_cfg);
+    ESP_LOGI(TAG, "MQTT client_id=%s broker=%s user=%s",
+             s_client_id, s_active_net_cfg.broker_uri,
+             s_active_net_cfg.username[0] ? s_active_net_cfg.username : "<anon>");
 
     esp_mqtt_client_config_t cfg = {
-        .broker.address.uri = CONFIG_MQTT_BROKER_URI,
+        .broker.address.uri = s_active_net_cfg.broker_uri,
         .credentials.client_id = s_client_id,
         .session.last_will = {
             .topic = MQTT_TOPIC_HMI_AVAILABILITY,  // Топик Last Will Testament
@@ -406,13 +418,13 @@ esp_err_t mqtt_client_start(void)
         .network.reconnect_timeout_ms = 5000,  // Переподключение каждые 5 сек
         .task.stack_size = 8192,                // Размер стека задачи MQTT
         .task.priority = 6,                     // Приоритет задачи MQTT
-        .buffer.size = 4096,                    // Размер буфера приема/передачи (было 2048, увеличено до 4096 для diagnostics-payload с modbus)
+        .buffer.size = 4096,                    // Размер буфера приема/передачи (4096 для diagnostics-payload)
     };
 
-    if (CONFIG_MQTT_USERNAME[0] != '\0') {
-        cfg.credentials.username = CONFIG_MQTT_USERNAME;
-        if (CONFIG_MQTT_PASSWORD[0] != '\0') {
-            cfg.credentials.authentication.password = CONFIG_MQTT_PASSWORD;
+    if (s_active_net_cfg.username[0] != '\0') {
+        cfg.credentials.username = s_active_net_cfg.username;
+        if (s_active_net_cfg.password[0] != '\0') {
+            cfg.credentials.authentication.password = s_active_net_cfg.password;
         }
     }
 
@@ -430,18 +442,50 @@ esp_err_t mqtt_client_start(void)
     return esp_mqtt_client_start(s_client);
 }
 
-/**
- * Остановка и уничтожение MQTT-клиента.
- *
- * Корректно останавливает клиент, освобождает ресурсы и обнуляет дескриптор.
- */
-void mqtt_client_stop(void)
+static void mqtt_client_stop_locked(void)
 {
     if (s_client) {
         esp_mqtt_client_stop(s_client);
         esp_mqtt_client_destroy(s_client);
         s_client = NULL;
     }
+    plant_data_set_mqtt_status(false);
+}
+
+static void ensure_client_lock(void)
+{
+    if (!s_client_lock) {
+        s_client_lock = xSemaphoreCreateMutex();
+    }
+}
+
+esp_err_t mqtt_client_start(void)
+{
+    ensure_client_lock();
+    xSemaphoreTake(s_client_lock, portMAX_DELAY);
+    esp_err_t err = mqtt_client_start_locked();
+    xSemaphoreGive(s_client_lock);
+    return err;
+}
+
+void mqtt_client_stop(void)
+{
+    ensure_client_lock();
+    xSemaphoreTake(s_client_lock, portMAX_DELAY);
+    mqtt_client_stop_locked();
+    xSemaphoreGive(s_client_lock);
+}
+
+esp_err_t mqtt_client_reconnect(void)
+{
+    ensure_client_lock();
+    xSemaphoreTake(s_client_lock, portMAX_DELAY);
+    ESP_LOGI(TAG, "Переподключение MQTT-клиента HMI с обновлёнными настройками NVS...");
+    mqtt_client_stop_locked();
+    s_reconnect_attempts = 0;
+    esp_err_t err = mqtt_client_start_locked();
+    xSemaphoreGive(s_client_lock);
+    return err;
 }
 
 /**

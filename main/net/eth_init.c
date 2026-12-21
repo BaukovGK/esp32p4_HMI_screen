@@ -16,6 +16,7 @@
 #include "esp_check.h"
 #include "driver/gpio.h"
 #include "freertos/event_groups.h"
+#include "mdns.h"
 #include "sdkconfig.h"
 #include <stdio.h>
 #include <string.h>
@@ -139,6 +140,7 @@ esp_err_t eth_init(void)
         err = ESP_FAIL;
         goto cleanup;
     }
+    esp_netif_set_hostname(s_eth_netif, "ro-hmi");
 
     /* Конфигурация внутреннего EMAC контроллера ESP32-P4 */
     eth_mac_config_t mac_cfg = ETH_MAC_DEFAULT_CONFIG();
@@ -212,6 +214,14 @@ esp_err_t eth_init(void)
     if (esp_eth_ioctl(s_eth_handle, ETH_CMD_G_MAC_ADDR, mac) == ESP_OK) {
         ESP_LOGI(TAG, "Ethernet MAC: %02x:%02x:%02x:%02x:%02x:%02x",
                  mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    }
+
+    /* mDNS: автообнаружение панели оператора по адресу http://ro-hmi.local/ */
+    if (mdns_init() == ESP_OK) {
+        mdns_hostname_set("ro-hmi");
+        mdns_instance_name_set("RO Plant HMI 10.1 ESP32-P4");
+        mdns_service_add("RO-HMI-Web", "_http", "_tcp", 80, NULL, 0);
+        ESP_LOGI(TAG, "mDNS active: http://ro-hmi.local/");
     }
 
     ESP_LOGI(TAG, "Ethernet initialized, waiting for link...");

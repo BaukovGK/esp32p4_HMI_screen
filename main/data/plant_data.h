@@ -162,6 +162,7 @@ typedef struct {
     char    partition[16];      // Активный раздел ПЛК (ota_0 / ota_1)
     char    state[16];          // Состояние OTA ПЛК (idle / pulling / receiving / rebooting / error)
     char    error[64];          // Последняя ошибка OTA ПЛК
+    char    ip[24];             // Текущий IPv4-адрес ПЛК (mDNS: ro-plant.local)
     uint8_t progress;           // Прогресс загрузки, %
     bool    allowed;            // Разрешён ли OTA на ПЛК (SM_IDLE и DO==0)
     bool    known;              // Получен ли хотя бы один снимок ro_plant/status/ota

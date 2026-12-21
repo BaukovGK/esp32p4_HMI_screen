@@ -19,6 +19,7 @@
 #include "ui_fonts.h"
 #include "lang.h"
 #include "plant_data.h"
+#include "hmi_config.h"
 #include "alarm_ring.h"
 #include "mqtt_app.h"
 #include "eth_init.h"
@@ -124,6 +125,7 @@ void plant_data_init(void)
         .partition = "ota_0",
         .state     = "idle",
         .error     = "",
+        .ip        = "192.168.88.20",
         .progress  = 0,
         .allowed   = false, /* PLANT_STATE_AUTO в превью */
         .known     = true,
@@ -347,6 +349,51 @@ esp_err_t mqtt_publish_heater(bool on)
 esp_err_t mqtt_publish_sync_request(void)         { return 0; }
 esp_err_t mqtt_publish_silence(void)              { return 0; }
 esp_err_t mqtt_publish_plc_ota_cmd(const char *u) { (void)u; return 0; }
+esp_err_t mqtt_client_reconnect(void)             { return 0; }
+
+/* ================================================================
+ *  Stub: hmi_config (NVS network config in simulator)
+ * ================================================================ */
+
+static hmi_net_config_t s_sim_net_cfg = {
+    .broker_uri  = "mqtt://192.168.88.10:1883",
+    .username    = "ro_hmi",
+    .password    = "ro_hmi_secret",
+    .hmi_ota_url = "http://192.168.88.10:8088/ro_hmi.bin",
+    .plc_ota_url = "http://192.168.88.10:8088/basic.bin",
+};
+
+esp_err_t hmi_config_init(void) { return 0; }
+
+void hmi_config_get(hmi_net_config_t *out)
+{
+    if (out) *out = s_sim_net_cfg;
+}
+
+esp_err_t hmi_config_save_mqtt(const char *broker_uri,
+                               const char *username,
+                               const char *password)
+{
+    if (!broker_uri || strncmp(broker_uri, "mqtt", 4) != 0) return 1;
+    snprintf(s_sim_net_cfg.broker_uri, sizeof(s_sim_net_cfg.broker_uri), "%s", broker_uri);
+    if (username) snprintf(s_sim_net_cfg.username, sizeof(s_sim_net_cfg.username), "%s", username);
+    if (password && strcmp(password, "***") != 0) {
+        snprintf(s_sim_net_cfg.password, sizeof(s_sim_net_cfg.password), "%s", password);
+    }
+    return 0;
+}
+
+esp_err_t hmi_config_save_ota_urls(const char *hmi_ota_url,
+                                   const char *plc_ota_url)
+{
+    if (hmi_ota_url && hmi_ota_url[0]) {
+        snprintf(s_sim_net_cfg.hmi_ota_url, sizeof(s_sim_net_cfg.hmi_ota_url), "%s", hmi_ota_url);
+    }
+    if (plc_ota_url && plc_ota_url[0]) {
+        snprintf(s_sim_net_cfg.plc_ota_url, sizeof(s_sim_net_cfg.plc_ota_url), "%s", plc_ota_url);
+    }
+    return 0;
+}
 
 /* ================================================================
  *  Stub: Ethernet & HMI OTA (for SDL2 simulator / LVGL preview)

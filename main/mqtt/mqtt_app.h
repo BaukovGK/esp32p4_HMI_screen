@@ -30,6 +30,9 @@ esp_err_t mqtt_client_start(void);
 /** Остановка и уничтожение MQTT-клиента */
 void      mqtt_client_stop(void);
 
+/** Перезапуск MQTT-клиента с новыми параметрами из NVS (hmi_config) без перезагрузки экрана */
+esp_err_t mqtt_client_reconnect(void);
+
 /** Проверка: подключен ли MQTT-клиент к брокеру */
 bool      mqtt_client_is_connected(void);
 

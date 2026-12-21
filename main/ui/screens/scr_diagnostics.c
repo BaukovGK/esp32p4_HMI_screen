@@ -40,6 +40,7 @@
 typedef struct {
     lv_obj_t *lbl_hmi_fw;
     lv_obj_t *lbl_hmi_ip;
+    lv_obj_t *lbl_plc_ip;
     lv_obj_t *lbl_uptime;
     lv_obj_t *lbl_heap_free;
     lv_obj_t *lbl_heap_min;
@@ -420,11 +421,12 @@ lv_obj_t *scr_diagnostics_create(lv_obj_t *parent)
     int right_x = PAGE_PAD + LEFT_W + COL_GAP;
     int right_y = PAGE_PAD;
 
-    int diag_h = 196;
+    int diag_h = 216;
     lv_obj_t *diag_card = make_card(root, right_x, right_y, RIGHT_W, diag_h,
                                      "ДИАГНОСТИКА");
     w->lbl_hmi_fw  = make_kv_row(diag_card, "ПО HMI",         "v1.0.0");
-    w->lbl_hmi_ip  = make_kv_row(diag_card, "IP экрана",      "—");
+    w->lbl_hmi_ip  = make_kv_row(diag_card, "IP экрана",      "ro-hmi.local");
+    w->lbl_plc_ip  = make_kv_row(diag_card, "IP ПЛК",         "ro-plant.local");
     w->lbl_controller_status = make_kv_row(diag_card, lang_str(STR_DIAG_CONTROLLER), "—");
     w->lbl_uptime    = make_kv_row(diag_card, "Uptime ПЛК",   "00:00:00");
     w->lbl_heap_free = make_kv_row(diag_card, "Heap свободно", "0 B");
@@ -512,12 +514,16 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
             lv_label_set_text(w->lbl_hmi_fw, fw_buf);
         }
         if (w->lbl_hmi_ip) {
-            lv_label_set_text(w->lbl_hmi_ip, ip_str);
+            lv_label_set_text(w->lbl_hmi_ip, ip_str[0] ? ip_str : "ro-hmi.local");
+        }
+        if (w->lbl_plc_ip) {
+            lv_label_set_text(w->lbl_plc_ip,
+                              data->plc_ota.ip[0] ? data->plc_ota.ip : "ro-plant.local");
         }
         if (w->lbl_ota_hmi_info) {
-            char hinfo[160];
+            char hinfo[176];
             snprintf(hinfo, sizeof(hinfo),
-                     "HMI (ESP32-P4): %s [%s] | Web: http://%s/ | OTA: %s (%u%%)%s%s",
+                     "HMI (ESP32-P4): %s [%s] | Web: http://ro-hmi.local/ (%s) | OTA: %s (%u%%)%s%s",
                      hst.running_version[0] ? hst.running_version : "—",
                      hst.running_partition[0] ? hst.running_partition : "ota_0",
                      ip_str,
@@ -528,10 +534,10 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
             lv_label_set_text(w->lbl_ota_hmi_info, hinfo);
         }
         if (w->lbl_ota_plc_info) {
-            char pinfo[160];
+            char pinfo[176];
             if (data->plc_ota.known) {
                 snprintf(pinfo, sizeof(pinfo),
-                         "ПЛК (ESP32-S3): %s [%s] | Допуск: %s | OTA: %s (%u%%)%s%s",
+                         "ПЛК (ESP32-S3): %s [%s] | ПНЛ: http://ro-plant.local/ | Допуск: %s | OTA: %s (%u%%)%s%s",
                          data->plc_ota.version[0] ? data->plc_ota.version : "—",
                          data->plc_ota.partition[0] ? data->plc_ota.partition : "ota_0",
                          data->plc_ota.allowed ? "разрешён (IDLE)" : "блокирован",
@@ -541,7 +547,7 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
                          data->plc_ota.error);
             } else {
                 snprintf(pinfo, sizeof(pinfo),
-                         "ПЛК (ESP32-S3): ожидание снимка ro_plant/status/ota...");
+                         "ПЛК (ESP32-S3): http://ro-plant.local/ (ожидание ro_plant/status/ota...)");
             }
             lv_label_set_text(w->lbl_ota_plc_info, pinfo);
         }

@@ -710,10 +710,12 @@ void mqtt_handle_incoming(const char *topic, int topic_len,
         const cJSON *jp = cJSON_GetObjectItemCaseSensitive(json, "partition");
         const cJSON *js = cJSON_GetObjectItemCaseSensitive(json, "state");
         const cJSON *je = cJSON_GetObjectItemCaseSensitive(json, "error");
+        const cJSON *jip = cJSON_GetObjectItemCaseSensitive(json, "ip");
         if (jv && cJSON_IsString(jv)) snprintf(ota.version, sizeof(ota.version), "%s", jv->valuestring);
         if (jp && cJSON_IsString(jp)) snprintf(ota.partition, sizeof(ota.partition), "%s", jp->valuestring);
         if (js && cJSON_IsString(js)) snprintf(ota.state, sizeof(ota.state), "%s", js->valuestring);
         if (je && cJSON_IsString(je)) snprintf(ota.error, sizeof(ota.error), "%s", je->valuestring);
+        if (jip && cJSON_IsString(jip)) snprintf(ota.ip, sizeof(ota.ip), "%s", jip->valuestring);
         ota.progress = (uint8_t)json_get_int(json, "progress", 0);
         ota.allowed  = json_get_bool(json, "allowed", false);
         ota.known    = true;

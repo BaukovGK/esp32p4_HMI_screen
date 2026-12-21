@@ -36,6 +36,8 @@
 #include "eth_init.h"
 // Хранилище параметров установки обратного осмоса
 #include "plant_data.h"
+// Runtime-конфигурация MQTT и OTA в NVS (без перепрошивки)
+#include "hmi_config.h"
 // Фоновый воркер асинхронной записи уставок в NVS (Top-11 fix)
 #include "nvs_worker.h"
 // Кольцевой буфер для хранения истории аварий
@@ -70,6 +72,9 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(ret);
     ESP_LOGI(TAG, "NVS flash initialized");
+
+    /* 1a. Загрузка сетевой конфигурации HMI (MQTT URI, логин/пароль, URL OTA) из NVS */
+    hmi_config_init();
 
     /* 2. Инициализация I2C шины ДО дисплея (как в Waveshare BSP).
      *    Компонент waveshare/esp_lcd_jd9365_10_1 внутри вызывает i2c_bus_create(),
@@ -141,30 +146,24 @@ void app_main(void)
         ESP_LOGW(TAG, "HMI OTA manager init failed: %s", esp_err_to_name(ret));
     }
 
-    /* 9. Ethernet — некритичная ошибка: UI работает и без сети */
+    /* 9. Ethernet — некритичная ошибка: UI работает и без сети.
+     *    Не блокируем старт приложения на 10 с ожиданием DHCP (eth_wait_for_ip):
+     *    HTTP-сервер слушает INADDR_ANY:80, а MQTT-клиент автоматически подключится
+     *    сразу после прихода IP_EVENT_ETH_GOT_IP. */
     ret = eth_init();
     if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "Ethernet initialized");
+        ESP_LOGI(TAG, "Ethernet initialized (non-blocking DHCP + mDNS ro-hmi.local)");
     } else {
         ESP_LOGW(TAG, "Ethernet init failed: %s, continuing without network", esp_err_to_name(ret));
     }
 
-    /* 10. Ожидание получения IP-адреса по Ethernet (таймаут 10 секунд) */
-    ret = eth_wait_for_ip(pdMS_TO_TICKS(ETH_WAIT_TIMEOUT_MS));
-    if (ret == ESP_OK) {
-        ESP_LOGI(TAG, "Ethernet IP acquired");
-    } else {
-        // IP не получен — MQTT не будет работать, но UI продолжит отображаться
-        ESP_LOGW(TAG, "Ethernet IP not acquired within 10 s, continuing anyway");
-    }
-
-    /* 10a. Запуск встроенного HTTP-сервера OTA на порту 80 (http://<hmi-ip>/) */
+    /* 10. Запуск встроенного HTTP-сервера быстрой настройки и OTA (http://ro-hmi.local/) */
     ret = ota_hmi_start_http_server();
     if (ret != ESP_OK) {
         ESP_LOGW(TAG, "HMI HTTP OTA server start failed: %s", esp_err_to_name(ret));
     }
 
-    /* 11. Запуск MQTT-клиента (подписка на ro_plant/status/# и ro_plant/alarms) */
+    /* 11. Запуск MQTT-клиента (параметры брокера берутся из NVS hmi_config) */
     ret = mqtt_client_start();
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "MQTT client started");

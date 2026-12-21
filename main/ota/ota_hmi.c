@@ -6,6 +6,9 @@
 
 #include "ota_hmi.h"
 #include "eth_init.h"
+#include "hmi_config.h"
+#include "mqtt_app.h"
+#include "plant_data.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
@@ -62,49 +65,78 @@ static httpd_handle_t         s_httpd = NULL;
 static char                   s_pull_url[OTA_URL_MAX_LEN];
 static char                   s_auth_hdr[192] = "";
 
-/* Встроенная компактная HTML-страница OTA для прямого обновления экрана с ноутбука */
+/* Встроенная HTML-страница быстрой настройки сети/MQTT и OTA экрана (http://ro-hmi.local/) */
 static const char HMI_OTA_HTML[] =
     "<!DOCTYPE html><html lang='ru'><head><meta charset='UTF-8'>"
     "<meta name='viewport' content='width=device-width,initial-scale=1'>"
-    "<title>RO HMI 10.1\" — Обновление прошивки (OTA)</title>"
+    "<title>RO HMI 10.1\" — Быстрая настройка и OTA</title>"
     "<style>"
     "body{font-family:system-ui,-apple-system,sans-serif;background:#0f172a;color:#f8fafc;"
-    "max-width:620px;margin:32px auto;padding:0 16px}"
-    ".card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:20px;margin-bottom:16px}"
-    "h1{font-size:20px;margin:0 0 16px;color:#38bdf8}"
+    "max-width:680px;margin:28px auto;padding:0 16px}"
+    ".card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:18px;margin-bottom:16px}"
+    "h1{font-size:20px;margin:0 0 14px;color:#38bdf8}"
     "h2{font-size:15px;margin:0 0 12px;color:#94a3b8}"
     ".kv{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid #334155;font-size:14px}"
+    "label{display:block;font-size:12px;color:#94a3b8;margin-top:8px}"
     "button{background:#0284c7;color:#fff;border:0;border-radius:8px;padding:10px 16px;font-weight:600;cursor:pointer}"
-    "button.red{background:#dc2626}button:disabled{opacity:.5;cursor:default}"
-    "input[type=text],input[type=file]{width:100%;box-sizing:border-box;margin:8px 0 12px;"
+    "button.green{background:#059669}button.red{background:#dc2626}button:disabled{opacity:.5;cursor:default}"
+    "input[type=text],input[type=password],input[type=file]{width:100%;box-sizing:border-box;margin:4px 0 8px;"
     "padding:8px;border-radius:6px;border:1px solid #475569;background:#0f172a;color:#f8fafc}"
-    "progress{width:100%;height:18px;margin-top:10px}"
+    ".badge{padding:2px 8px;border-radius:99px;font-size:12px;font-weight:600}"
+    ".ok{background:#065f46;color:#6ee7b7}.err{background:#7f1d1d;color:#fca5a5}"
+    "a{color:#38bdf8}progress{width:100%;height:18px;margin-top:10px}"
     "</style></head><body>"
-    "<h1>Панель оператора RO HMI (ESP32-P4) — OTA</h1>"
-    "<div class='card'><h2>Текущее состояние</h2>"
-    "<div class='kv'><span>Версия прошивки</span><b id='ver'>...</b></div>"
+    "<h1>Панель оператора RO HMI 10.1\" (ESP32-P4)</h1>"
+    "<div class='card'><h2>Состояние связи и прошивки</h2>"
+    "<div class='kv'><span>Адрес экрана (mDNS)</span><b id='hip'>ro-hmi.local</b></div>"
+    "<div class='kv'><span>Связь с MQTT / ПЛК</span><span id='mlink'>...</span></div>"
+    "<div class='kv'><span>Контроллер ПЛК</span><span id='plcip'><a href='http://ro-plant.local/' target='_blank'>http://ro-plant.local/</a></span></div>"
+    "<div class='kv'><span>Версия прошивки HMI</span><b id='ver'>...</b></div>"
     "<div class='kv'><span>Слот Flash</span><b id='part'>...</b></div>"
-    "<div class='kv'><span>Дата сборки</span><span id='bdate'>...</span></div>"
     "<div class='kv'><span>Статус OTA</span><b id='st'>...</b></div></div>"
-    "<div class='card'><h2>1. Загрузка файла ro_hmi.bin с компьютера</h2>"
+    "<div class='card'><h2>1. Быстрая привязка MQTT и OTA (сохранение в NVS без перепрошивки)</h2>"
+    "<label>URI брокера MQTT (Orange Pi 5)</label>"
+    "<input id='m_uri' type='text' placeholder='mqtt://192.168.88.10:1883 или mqtt://ro-server.local:1883'>"
+    "<div style='display:grid;grid-template-columns:1fr 1fr;gap:10px'>"
+    "<div><label>Логин MQTT</label><input id='m_user' type='text' placeholder='ro_hmi'></div>"
+    "<div><label>Пароль MQTT (оставьте *** чтобы не менять)</label><input id='m_pass' type='password' placeholder='***'></div></div>"
+    "<label>URL прошивки ПЛК (для кнопки на экране Отладка)</label>"
+    "<input id='p_url' type='text' placeholder='http://192.168.88.10:8088/basic.bin'>"
+    "<div style='margin-top:8px;display:flex;gap:10px;align-items:center'>"
+    "<button class='green' onclick='saveMqtt()'>Сохранить в NVS и переподключить MQTT</button>"
+    "<span id='m_msg' style='font-size:13px;color:#cbd5e1'></span></div></div>"
+    "<div class='card'><h2>2. Загрузка файла ro_hmi.bin с компьютера</h2>"
     "<input id='f' type='file' accept='.bin'>"
     "<div style='display:flex;gap:10px'>"
     "<button id='up' onclick='upload()'>Загрузить и прошить</button>"
     "<button id='rb' class='red' style='display:none' onclick='rollback()'>Откатить слот</button></div>"
     "<div id='pw' style='display:none'><progress id='p' max='100' value='0'></progress>"
     "<div id='m' style='font-size:13px;margin-top:6px;color:#cbd5e1'></div></div></div>"
-    "<div class='card'><h2>2. Обновление с сервера Orange Pi 5 (HTTP Pull)</h2>"
+    "<div class='card'><h2>3. Обновление HMI с сервера Orange Pi 5 (HTTP Pull)</h2>"
     "<input id='u' type='text' value='" CONFIG_HMI_OTA_DEFAULT_URL "'>"
-    "<button onclick='pull()'>Скачать с сервера</button></div>"
+    "<button onclick='pull()'>Скачать с сервера и сохранить URL</button></div>"
     "<script>"
-    "const $=id=>document.getElementById(id);"
+    "const $=id=>document.getElementById(id);let cfgLoaded=false;"
+    "async function loadCfg(){try{const r=await fetch('/api/v1/config/mqtt');const c=await r.json();"
+    "if(!cfgLoaded){$('m_uri').value=c.broker_uri||'';$('m_user').value=c.username||'';"
+    "$('m_pass').value=c.password||'';if(c.hmi_ota_url)$('u').value=c.hmi_ota_url;"
+    "if(c.plc_ota_url)$('p_url').value=c.plc_ota_url;cfgLoaded=true;}"
+    "$('mlink').innerHTML=(c.mqtt_connected?'<span class=\"badge ok\">MQTT OK</span>':'<span class=\"badge err\">MQTT Нет связи</span>')+' '+"
+    "(c.controller_online?'<span class=\"badge ok\">ПЛК Online</span>':'<span class=\"badge err\">ПЛК Offline</span>');"
+    "if(c.plc_ip){$('plcip').innerHTML='<a href=\"http://'+c.plc_ip+'/\" target=\"_blank\">http://'+c.plc_ip+'/</a> (ro-plant.local)';}"
+    "}catch(e){}}"
+    "async function saveMqtt(){$('m_msg').textContent='Сохранение...';"
+    "const body={broker_uri:$('m_uri').value.trim(),username:$('m_user').value.trim(),"
+    "password:$('m_pass').value,hmi_ota_url:$('u').value.trim(),plc_ota_url:$('p_url').value.trim()};"
+    "const r=await fetch('/api/v1/config/mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"
+    "const d=await r.json();$('m_msg').textContent=d.ok?'Сохранено! Переподключение...':('Ошибка: '+(d.error||''));setTimeout(loadCfg,1500);}"
     "async function poll(){try{const r=await fetch('/api/v1/ota/status');const d=await r.json();"
-    "$('ver').textContent=d.version+(d.pending_verify?' (самодиагностика 10с)':'');"
+    "$('hip').textContent=(d.ip&&d.ip!=='—'?d.ip+' / ':'')+'http://ro-hmi.local/';"
+    "$('ver').textContent=d.version+(d.pending_verify?' (самодиагностика 10с)':'')+' ('+d.build_date+')';"
     "$('part').textContent=d.partition+' -> '+d.next_partition;"
-    "$('bdate').textContent=d.build_date;"
     "$('st').textContent=d.state+(d.progress?' ('+d.progress+'%)':'')+(d.error?' — '+d.error:'');"
     "$('rb').style.display=d.rollback_available?'':'none';"
-    "}catch(e){}}"
+    "}catch(e){}loadCfg();}"
     "function upload(){const f=$('f').files[0];if(!f){alert('Выберите файл ro_hmi.bin');return;}"
     "if(!confirm('Обновить прошивку панели HMI файлом '+f.name+'?'))return;"
     "$('pw').style.display='';$('up').disabled=true;const x=new XMLHttpRequest();"
@@ -153,7 +185,11 @@ const char *ota_hmi_state_str(hmi_ota_state_t st)
 
 const char *ota_hmi_get_default_plc_url(void)
 {
-    return CONFIG_PLC_OTA_DEFAULT_URL;
+    static char s_plc_url_buf[256];
+    hmi_net_config_t cfg;
+    hmi_config_get(&cfg);
+    snprintf(s_plc_url_buf, sizeof(s_plc_url_buf), "%s", cfg.plc_ota_url);
+    return s_plc_url_buf;
 }
 
 static esp_err_t validate_hmi_header(const uint8_t *hdr, size_t len,
@@ -679,7 +715,9 @@ static void hmi_ota_pull_task(void *arg)
 
 esp_err_t ota_hmi_start_pull(const char *url, char *err_buf, size_t err_len)
 {
-    const char *effective_url = (url && url[0] != '\0') ? url : CONFIG_HMI_OTA_DEFAULT_URL;
+    hmi_net_config_t net_cfg;
+    hmi_config_get(&net_cfg);
+    const char *effective_url = (url && url[0] != '\0') ? url : net_cfg.hmi_ota_url;
     if (strncmp(effective_url, "http://", 7) != 0 && strncmp(effective_url, "https://", 8) != 0) {
         set_err(err_buf, err_len, "Некорректный URL прошивки");
         return ESP_ERR_INVALID_ARG;
@@ -771,6 +809,7 @@ static esp_err_t http_status_get(httpd_req_t *req)
     cJSON *root = cJSON_CreateObject();
     cJSON_AddStringToObject(root, "device", "ro_hmi");
     cJSON_AddStringToObject(root, "ip", ip_buf);
+    cJSON_AddStringToObject(root, "mdns", "ro-hmi.local");
     cJSON_AddStringToObject(root, "state", ota_hmi_state_str(st.state));
     cJSON_AddNumberToObject(root, "progress", st.progress_pct);
     cJSON_AddNumberToObject(root, "bytes_written", st.bytes_written);
@@ -862,6 +901,9 @@ static esp_err_t http_pull_post(httpd_req_t *req)
     }
 
     char err_msg[96] = {0};
+    if (url && url[0] != '\0') {
+        hmi_config_save_ota_urls(url, NULL);
+    }
     esp_err_t err = ota_hmi_start_pull(url, err_msg, sizeof(err_msg));
     if (root) cJSON_Delete(root);
 
@@ -886,13 +928,93 @@ static esp_err_t http_rollback_post(httpd_req_t *req)
     return send_json_resp(req, "200 OK", resp);
 }
 
+static esp_err_t http_mqtt_cfg_get(httpd_req_t *req)
+{
+    if (!check_http_auth(req)) return ESP_OK;
+
+    hmi_net_config_t cfg;
+    hmi_config_get(&cfg);
+
+    bool mqtt_ok = mqtt_client_is_connected();
+    bool plc_online = false;
+    char plc_ip[24] = {0};
+    if (plant_data_lock(10)) {
+        const plant_data_t *pd = plant_data_get();
+        plc_online = pd->controller_online;
+        snprintf(plc_ip, sizeof(plc_ip), "%s", pd->plc_ota.ip);
+        plant_data_unlock();
+    }
+
+    cJSON *root = cJSON_CreateObject();
+    cJSON_AddStringToObject(root, "broker_uri", cfg.broker_uri);
+    cJSON_AddStringToObject(root, "username", cfg.username);
+    cJSON_AddStringToObject(root, "password", cfg.password[0] ? "***" : "");
+    cJSON_AddStringToObject(root, "hmi_ota_url", cfg.hmi_ota_url);
+    cJSON_AddStringToObject(root, "plc_ota_url", cfg.plc_ota_url);
+    cJSON_AddBoolToObject(root, "mqtt_connected", mqtt_ok);
+    cJSON_AddBoolToObject(root, "controller_online", plc_online);
+    cJSON_AddStringToObject(root, "plc_ip", plc_ip);
+    cJSON_AddStringToObject(root, "mdns", "ro-hmi.local");
+    return send_json_resp(req, "200 OK", root);
+}
+
+static esp_err_t http_mqtt_cfg_post(httpd_req_t *req)
+{
+    if (!check_http_auth(req)) return ESP_OK;
+    char body[640] = {0};
+    if (req->content_len <= 0 || req->content_len >= (int)sizeof(body)) {
+        return send_err_resp(req, "400 Bad Request", "Некорректный размер JSON");
+    }
+    int n = httpd_req_recv(req, body, req->content_len);
+    if (n <= 0) {
+        return send_err_resp(req, "400 Bad Request", "Ошибка чтения тела запроса");
+    }
+    body[n] = '\0';
+
+    cJSON *root = cJSON_Parse(body);
+    if (!root) {
+        return send_err_resp(req, "400 Bad Request", "Некорректный JSON");
+    }
+
+    hmi_net_config_t cur;
+    hmi_config_get(&cur);
+
+    cJSON *j_uri  = cJSON_GetObjectItemCaseSensitive(root, "broker_uri");
+    cJSON *j_user = cJSON_GetObjectItemCaseSensitive(root, "username");
+    cJSON *j_pass = cJSON_GetObjectItemCaseSensitive(root, "password");
+    cJSON *j_hurl = cJSON_GetObjectItemCaseSensitive(root, "hmi_ota_url");
+    cJSON *j_purl = cJSON_GetObjectItemCaseSensitive(root, "plc_ota_url");
+
+    const char *uri  = (j_uri  && cJSON_IsString(j_uri))  ? j_uri->valuestring  : cur.broker_uri;
+    const char *user = (j_user && cJSON_IsString(j_user)) ? j_user->valuestring : NULL;
+    const char *pass = (j_pass && cJSON_IsString(j_pass)) ? j_pass->valuestring : NULL;
+    const char *hurl = (j_hurl && cJSON_IsString(j_hurl)) ? j_hurl->valuestring : NULL;
+    const char *purl = (j_purl && cJSON_IsString(j_purl)) ? j_purl->valuestring : NULL;
+
+    esp_err_t err = hmi_config_save_mqtt(uri, user, pass);
+    if (err == ESP_OK && (hurl || purl)) {
+        err = hmi_config_save_ota_urls(hurl, purl);
+    }
+    cJSON_Delete(root);
+
+    if (err != ESP_OK) {
+        return send_err_resp(req, "400 Bad Request", "Проверьте формат mqtt://... и http://...");
+    }
+
+    mqtt_client_reconnect();
+
+    cJSON *resp = cJSON_CreateObject();
+    cJSON_AddBoolToObject(resp, "ok", true);
+    return send_json_resp(req, "200 OK", resp);
+}
+
 esp_err_t ota_hmi_start_http_server(void)
 {
 #if CONFIG_HMI_OTA_HTTP_ENABLE
     if (s_httpd) return ESP_OK;
 
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
-    cfg.max_uri_handlers = 8;
+    cfg.max_uri_handlers = 12;
     cfg.stack_size = 6144;
     cfg.lru_purge_enable = true;
 
@@ -908,6 +1030,8 @@ esp_err_t ota_hmi_start_http_server(void)
         {"/api/v1/ota/upload",   HTTP_POST, http_upload_post,   NULL},
         {"/api/v1/ota/pull",     HTTP_POST, http_pull_post,     NULL},
         {"/api/v1/ota/rollback", HTTP_POST, http_rollback_post, NULL},
+        {"/api/v1/config/mqtt",  HTTP_GET,  http_mqtt_cfg_get,  NULL},
+        {"/api/v1/config/mqtt",  HTTP_POST, http_mqtt_cfg_post, NULL},
     };
     for (size_t i = 0; i < sizeof(uris) / sizeof(uris[0]); i++) {
         httpd_register_uri_handler(s_httpd, &uris[i]);

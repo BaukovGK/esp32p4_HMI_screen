@@ -8,13 +8,10 @@
 #include "ui_events.h"
 #include "lang.h"
 #include "plant_data.h"
+#include "hmi_config.h"
+#include "eth_init.h"
+#include "ota_hmi.h"
 #include "mqtt_app.h"
-#ifndef LVGL_LIVE_PREVIEW
-#include "sdkconfig.h"
-#define SETTINGS_MQTT_BROKER_URI CONFIG_MQTT_BROKER_URI
-#else
-#define SETTINGS_MQTT_BROKER_URI "mqtt://192.168.88.10:1883"
-#endif
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -107,6 +104,9 @@ typedef struct {
     lv_obj_t *badge;
     settings_category_t current_cat;
     lv_obj_t *fields[F_COUNT];
+    lv_obj_t *net_host_ta;
+    lv_obj_t *net_port_ta;
+    char      net_scheme[12];
     lv_obj_t *active_ta;
     uint32_t editing_mask;
     uint32_t previous_pending;
@@ -277,8 +277,21 @@ static void numpad_digit_cb(lv_event_t *e)
     const char *text = lv_textarea_get_text(w->active_ta);
     const char *digit = lv_event_get_user_data(e);
     if (!digit) return;
-    if (digit[0] == '.' && text && strchr(text, '.')) return;
-    if (text && strlen(text) >= 10) return;
+
+    bool is_ip_host = (w->active_ta == w->net_host_ta);
+    if (digit[0] == '.') {
+        if (w->active_ta == w->net_port_ta) return;
+        if (!is_ip_host && text && strchr(text, '.')) return;
+        if (is_ip_host && text) {
+            int dots = 0;
+            for (const char *p = text; *p; p++) {
+                if (*p == '.') dots++;
+            }
+            if (dots >= 3) return;
+        }
+    }
+    size_t max_chars = is_ip_host ? 24 : 10;
+    if (text && strlen(text) >= max_chars) return;
     lv_textarea_add_text(w->active_ta, digit);
 }
 
@@ -503,6 +516,132 @@ static void evt_save(lv_event_t *e)
     }
 }
 
+static void parse_broker_uri_parts(const char *uri,
+                                   char *scheme, size_t scheme_len,
+                                   char *host, size_t host_len,
+                                   char *port, size_t port_len)
+{
+    snprintf(scheme, scheme_len, "mqtt://");
+    snprintf(host, host_len, "192.168.88.10");
+    snprintf(port, port_len, "1883");
+    if (!uri || !uri[0]) return;
+
+    const char *p = uri;
+    if (strncmp(uri, "mqtts://", 8) == 0) {
+        snprintf(scheme, scheme_len, "mqtts://");
+        p = uri + 8;
+    } else if (strncmp(uri, "mqtt://", 7) == 0) {
+        snprintf(scheme, scheme_len, "mqtt://");
+        p = uri + 7;
+    }
+
+    const char *colon = strchr(p, ':');
+    const char *slash = strchr(p, '/');
+    if (colon && (!slash || colon < slash)) {
+        size_t hlen = (size_t)(colon - p);
+        if (hlen > 0 && hlen < host_len) {
+            memcpy(host, p, hlen);
+            host[hlen] = '\0';
+        }
+        size_t plen = slash ? (size_t)(slash - (colon + 1)) : strlen(colon + 1);
+        if (plen > 0 && plen < port_len) {
+            memcpy(port, colon + 1, plen);
+            port[plen] = '\0';
+        }
+    } else {
+        size_t hlen = slash ? (size_t)(slash - p) : strlen(p);
+        if (hlen > 0 && hlen < host_len) {
+            memcpy(host, p, hlen);
+            host[hlen] = '\0';
+        }
+    }
+}
+
+static lv_obj_t *make_text_input_row(lv_obj_t *parent, settings_widgets_t *w,
+                                     const char *title, const char *subtitle,
+                                     const char *initial, int ta_width)
+{
+    lv_obj_t *row = lv_obj_create(parent);
+    lv_obj_set_size(row, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_bg_opa(row, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_side(row, LV_BORDER_SIDE_BOTTOM, 0);
+    lv_obj_set_style_border_width(row, 1, 0);
+    lv_obj_set_style_border_color(row, ui_token_border(), 0);
+    lv_obj_set_style_pad_ver(row, UI_GAP_SM, 0);
+    lv_obj_set_style_pad_hor(row, 0, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(row, UI_GAP_MD, 0);
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *label_block = lv_obj_create(row);
+    lv_obj_set_size(label_block, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(label_block, 1);
+    lv_obj_set_style_bg_opa(label_block, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(label_block, 0, 0);
+    lv_obj_set_style_pad_all(label_block, 0, 0);
+    lv_obj_set_flex_flow(label_block, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(label_block, 2, 0);
+    lv_obj_remove_flag(label_block, LV_OBJ_FLAG_SCROLLABLE);
+
+    lv_obj_t *name = lv_label_create(label_block);
+    lv_label_set_text(name, title);
+    lv_obj_set_style_text_color(name, ui_token_text_primary(), 0);
+    lv_obj_set_style_text_font(name, UI_FONT_MD, 0);
+
+    lv_obj_t *desc = lv_label_create(label_block);
+    lv_label_set_text(desc, subtitle);
+    lv_obj_set_style_text_color(desc, ui_token_text_muted(), 0);
+    lv_obj_set_style_text_font(desc, UI_FONT_XS, 0);
+
+    lv_obj_t *ta = lv_textarea_create(row);
+    lv_obj_set_size(ta, ta_width, 44);
+    lv_textarea_set_one_line(ta, true);
+    lv_textarea_set_text(ta, initial ? initial : "");
+    lv_obj_set_style_bg_color(ta, ui_token_bg_mute(), 0);
+    lv_obj_set_style_text_color(ta, ui_token_text_primary(), 0);
+    lv_obj_set_style_text_font(ta, UI_FONT_MD, 0);
+    lv_obj_set_style_border_color(ta, ui_token_border_strong(), 0);
+    lv_obj_set_style_border_width(ta, 1, 0);
+    lv_obj_set_style_radius(ta, UI_RADIUS_MD, 0);
+    lv_obj_add_event_cb(ta, ta_select_cb, LV_EVENT_CLICKED, w);
+    return ta;
+}
+
+static void evt_net_use_mdns(lv_event_t *e)
+{
+    settings_widgets_t *w = lv_event_get_user_data(e);
+    if (!w || !w->net_host_ta) return;
+    lv_textarea_set_text(w->net_host_ta, "ro-server.local");
+}
+
+static void evt_net_save(lv_event_t *e)
+{
+    settings_widgets_t *w = lv_event_get_user_data(e);
+    if (!w || !w->net_host_ta || !w->net_port_ta) return;
+
+    const char *host = lv_textarea_get_text(w->net_host_ta);
+    float port_f = 0;
+    if (!host || !host[0] || strchr(host, ' ') != NULL ||
+        !read_number(w->net_port_ta, true, &port_f) ||
+        port_f < 1.0f || port_f > 65535.0f) {
+        lv_label_set_text(w->badge, "Проверьте IP/хост и порт (1..65535)");
+        return;
+    }
+
+    char new_uri[128];
+    snprintf(new_uri, sizeof(new_uri), "%s%s:%d",
+             w->net_scheme[0] ? w->net_scheme : "mqtt://",
+             host, (int)port_f);
+
+    if (hmi_config_save_mqtt(new_uri, NULL, NULL) != ESP_OK) {
+        lv_label_set_text(w->badge, "Ошибка сохранения в NVS");
+        return;
+    }
+    mqtt_client_reconnect();
+    lv_label_set_text(w->badge, "Сохранено в NVS, переподключение…");
+}
+
 static void make_static_field(lv_obj_t *parent, const char *name, const char *value)
 {
     lv_obj_t *row = lv_obj_create(parent);
@@ -534,6 +673,8 @@ static void rebuild_panel_content(settings_widgets_t *w)
     lv_label_set_text(w->title_label, CATEGORIES[w->current_cat].name);
     lv_label_set_text(w->badge, "");
     w->active_ta = NULL;
+    w->net_host_ta = NULL;
+    w->net_port_ta = NULL;
     w->editing_mask = 0;
     for (int i = 0; i < F_COUNT; i++) w->fields[i] = NULL;
 
@@ -576,15 +717,78 @@ static void rebuild_panel_content(settings_widgets_t *w)
         make_action_button(actions, "Сохранить", w, evt_save, true);
         create_numpad(work, w);
     } else if (w->current_cat == CAT_NETWORK) {
-        make_static_field(fields, "MQTT broker", SETTINGS_MQTT_BROKER_URI);
-        make_static_field(fields, "MQTT client", "ro_hmi_<MAC>");
-        make_static_field(fields, "Ethernet", "DHCP (MikroTik + MyPads 5x100Mb)");
-        make_static_field(fields, "Modbus RTU", "RS-485 9600 8N2 (5 устр.)");
+        hmi_net_config_t net_cfg;
+        hmi_config_get(&net_cfg);
+        char host[64], port[16];
+        parse_broker_uri_parts(net_cfg.broker_uri,
+                               w->net_scheme, sizeof(w->net_scheme),
+                               host, sizeof(host), port, sizeof(port));
+
+        char hmi_ip[24] = {0};
+        eth_get_ip_str(hmi_ip, sizeof(hmi_ip));
+        char hmi_web[64];
+        snprintf(hmi_web, sizeof(hmi_web), "%s  (http://ro-hmi.local/)", hmi_ip);
+
+        char plc_web[64] = "http://ro-plant.local/";
+        if (plant_data_lock(10)) {
+            const plant_data_t *pd = plant_data_get();
+            if (pd->plc_ota.ip[0]) {
+                snprintf(plc_web, sizeof(plc_web), "%s  (http://ro-plant.local/)", pd->plc_ota.ip);
+            }
+            plant_data_unlock();
+        }
+
+        w->net_host_ta = make_text_input_row(fields, w,
+            "Хост / IP брокера MQTT",
+            "Нажмите поле и введите IP на панели справа (или ro-server.local)",
+            host, 210);
+        w->net_port_ta = make_text_input_row(fields, w,
+            "Порт MQTT",
+            "Стандартный порт Mosquitto: 1883",
+            port, 140);
+
+        char user_info[96];
+        snprintf(user_info, sizeof(user_info), "%s  (пароль в Web: ro-hmi.local)",
+                 net_cfg.username[0] ? net_cfg.username : "без логина");
+        make_static_field(fields, "Логин MQTT (NVS)", user_info);
+        make_static_field(fields, "Экран HMI", hmi_web);
+        make_static_field(fields, "Контроллер ПЛК", plc_web);
+        make_static_field(fields, "Шина RS-485", "9600 8N2 (Slave 1, 2, 10, 11, 20)");
+
+        lv_obj_t *actions = lv_obj_create(fields);
+        lv_obj_set_size(actions, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_bg_opa(actions, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(actions, 0, 0);
+        lv_obj_set_style_pad_top(actions, UI_GAP_MD, 0);
+        lv_obj_set_flex_flow(actions, LV_FLEX_FLOW_ROW);
+        lv_obj_set_flex_align(actions, LV_FLEX_ALIGN_END, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_column(actions, UI_GAP_SM, 0);
+        lv_obj_remove_flag(actions, LV_OBJ_FLAG_SCROLLABLE);
+
+        lv_obj_t *b_mdns = make_action_button(actions, "ro-server.local", w, evt_net_use_mdns, false);
+        lv_obj_set_width(b_mdns, 170);
+        lv_obj_t *b_save = make_action_button(actions, "Применить MQTT", w, evt_net_save, true);
+        lv_obj_set_width(b_save, 180);
+
+        create_numpad(work, w);
     } else {
-        make_static_field(fields, "Прошивка HMI", "v1.0.0-dev");
-        make_static_field(fields, "LVGL", "9.2.2");
-        make_static_field(fields, "Контроллер", "—");
-        make_static_field(fields, "Контакты", "—");
+        hmi_ota_status_t hst;
+        ota_hmi_get_status(&hst);
+        char plc_ver[48] = "—";
+        if (plant_data_lock(10)) {
+            const plant_data_t *pd = plant_data_get();
+            if (pd->plc_ota.version[0]) {
+                snprintf(plc_ver, sizeof(plc_ver), "%s (%s)",
+                         pd->plc_ota.version,
+                         pd->plc_ota.partition[0] ? pd->plc_ota.partition : "ota_0");
+            }
+            plant_data_unlock();
+        }
+        make_static_field(fields, "Прошивка HMI (ESP32-P4)",
+                          hst.running_version[0] ? hst.running_version : "v1.0.0");
+        make_static_field(fields, "Прошивка ПЛК (ESP32-S3)", plc_ver);
+        make_static_field(fields, "Графическое ядро LVGL", "9.2.2 (MIPI DSI 1280x800)");
+        make_static_field(fields, "Веб-пусконаладка (mDNS)", "http://ro-plant.local / http://ro-hmi.local");
     }
 
     if (plant_data_lock(10)) {
