@@ -53,6 +53,9 @@ esp_err_t mqtt_publish_sync_request(void);
 /** Глушение звуковой сигнализации контроллера */
 esp_err_t mqtt_publish_silence(void);
 
+/** Отправка команды запуска OTA-обновления ПЛК ESP32-S3 по URL (только в режиме IDLE) */
+esp_err_t mqtt_publish_plc_ota_cmd(const char *url);
+
 /* Публикация настроек (уставок) */
 
 /** Отправка настроек уставок давления */

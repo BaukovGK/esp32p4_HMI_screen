@@ -21,6 +21,8 @@
 #include "plant_data.h"
 #include "alarm_ring.h"
 #include "mqtt_app.h"
+#include "eth_init.h"
+#include "ota_hmi.h"
 
 /* Screen headers */
 #include "scr_mnemonic.h"
@@ -30,6 +32,7 @@
 #include "scr_settings.h"
 #include "scr_diagnostics.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <math.h>
 
@@ -67,11 +70,10 @@ void plant_data_init(void)
     s_preview_data.flow[2] = (flow_channel_t){ 2.10f, 2345.6f, true };
     s_preview_data.flow[3] = (flow_channel_t){ 0.35f,  456.7f, true };
 
-    /* Conductivity S1..S4 (uS/cm) */
+    /* Conductivity S1..S3 (-100Т, uS/cm): FEED, PERM1, PERM2 */
     s_preview_data.conductivity[0] = (cond_channel_t){ 450.0f, 24.5f, true };
     s_preview_data.conductivity[1] = (cond_channel_t){  12.3f, 24.8f, true };
-    s_preview_data.conductivity[2] = (cond_channel_t){   8.7f, 25.0f, true };
-    s_preview_data.conductivity[3] = (cond_channel_t){ 680.0f, 25.1f, true };
+    s_preview_data.conductivity[2] = (cond_channel_t){   4.2f, 25.0f, true };
 
     /* Calculated telemetry */
     s_preview_data.telemetry = (telemetry_t){
@@ -98,16 +100,33 @@ void plant_data_init(void)
         .stack_process  = 2560,
         .stack_watchdog = 1024,
         .stack_mqtt     = 3072,
-        .modbus_count   = 6,
-        .modbus_addr    = { 1, 2, 10, 11, 20, 21 },
-        .modbus_online  = { true, true, false, true, true, true },
-        .modbus_errors  = { 0, 2, 15, 0, 0, 1 },
+        .modbus_count   = 5,
+        .modbus_addr    = { 1, 2, 10, 11, 20 },
+        .modbus_online  = { true, true, true, true, true },
+        .modbus_errors  = { 0, 1, 0, 0, 0 },
     };
-    s_preview_data.pumps[0] = (power_meter_data_t){
-        230.5f, 4.21f, 970.5f, 12.34f, 38.0f, true
+    s_preview_data.mains_power = (power_meter_data_t){
+        .ua = 230.5f, .ub = 229.8f, .uc = 231.2f,
+        .ia = 4.21f,  .ib = 4.15f,  .ic = 4.30f,
+        .pa = 950.0f, .pb = 935.0f, .pc = 975.0f,
+        .p_total      = 2860.0f,
+        .energy_total = 158.42f,
+        .ea = 52.80f, .eb = 52.10f, .ec = 53.52f,
+        .pf           = 0.98f,
+        .freq         = 50.0f,
+        .temp         = 38.0f,
+        .alarm_flags  = 0,
+        .relay        = true,
+        .online       = true,
     };
-    s_preview_data.pumps[1] = (power_meter_data_t){
-        219.8f, 8.40f, 1845.0f, 45.67f, 42.0f, true
+    s_preview_data.plc_ota = (plc_ota_info_t){
+        .version   = "v2.1.0",
+        .partition = "ota_0",
+        .state     = "idle",
+        .error     = "",
+        .progress  = 0,
+        .allowed   = false, /* PLANT_STATE_AUTO в превью */
+        .known     = true,
     };
 
     /* Default settings */
@@ -122,6 +141,7 @@ void plant_data_init(void)
         .target_temp_C = 35.0f, .max_temp_C = 40.0f,
         .t_overshoot_C = 45.0f, .hysteresis_C = 2.0f,
         .heat_timeout_min = 30, .supply_time_min = 20, .drain_time_min = 5,
+        .doser_time_s = 60,
     };
     s_preview_data.set_timeouts = (settings_timeouts_t){
         .pump_confirm_ms = 3000, .pump_ramp_ms = 15000, .step_timeout_s = 60,
@@ -176,20 +196,18 @@ void plant_data_set_doser(doser_state_t s, bool e)
 { (void)s; (void)e; }
 
 void plant_data_set_diagnostics(const diagnostics_t *d) { (void)d; }
-void plant_data_set_mqtt_status(bool c) { (void)c; }
+void plant_data_set_plc_ota(const plc_ota_info_t *o) { (void)o; }
+void plant_data_set_mqtt_status(bool c) { s_preview_data.mqtt_connected = c; }
+void plant_data_set_controller_online(bool online) { s_preview_data.controller_online = online; }
 
-void plant_data_set_power_meter(int i, const power_meter_data_t *d)
-{ (void)i; (void)d; }
-
-power_meter_data_t plant_data_get_power_lp(void)
+void plant_data_set_mains_power(const power_meter_data_t *d)
 {
-    power_meter_data_t z = { NAN, NAN, NAN, NAN, NAN, false };
-    return z;
+    if (d) s_preview_data.mains_power = *d;
 }
-power_meter_data_t plant_data_get_power_hp(void)
+
+power_meter_data_t plant_data_get_mains_power(void)
 {
-    power_meter_data_t z = { NAN, NAN, NAN, NAN, NAN, false };
-    return z;
+    return s_preview_data.mains_power;
 }
 
 /* NVS save stubs (no-op in preview) */
@@ -267,12 +285,113 @@ void alarm_ring_clear(void) { }
 
 bool plant_data_get_controller_online(void)       { return s_preview_data.controller_online; }
 bool mqtt_client_is_connected(void)              { return s_preview_data.mqtt_connected; }
-esp_err_t mqtt_publish_mode_cmd(const char *cmd) { (void)cmd; return 0; }
-esp_err_t mqtt_publish_pump_mask(uint8_t mask)   { (void)mask; return 0; }
-esp_err_t mqtt_publish_doser_enable(bool en)     { (void)en; return 0; }
-esp_err_t mqtt_publish_heater(bool on)           { (void)on; return 0; }
+esp_err_t mqtt_publish_mode_cmd(const char *cmd)
+{
+    if (!cmd) return 1;
+    if (strcmp(cmd, "stop") == 0) {
+        s_preview_data.state = PLANT_STATE_IDLE;
+        s_preview_data.auto_sub = AUTO_SUB_NONE;
+        s_preview_data.wash_sub = WASH_SUB_NONE;
+        s_preview_data.do_bits = 0x00;
+    } else if (strcmp(cmd, "start_auto") == 0) {
+        s_preview_data.state = PLANT_STATE_AUTO;
+        s_preview_data.auto_sub = AUTO_SUB_RUNNING;
+        s_preview_data.do_bits = DO_PUMP1 | DO_PUMP2 | DO_PUMP3;
+    } else if (strcmp(cmd, "set_manual") == 0) {
+        s_preview_data.state = PLANT_STATE_MANUAL;
+        s_preview_data.auto_sub = AUTO_SUB_NONE;
+        s_preview_data.wash_sub = WASH_SUB_NONE;
+        s_preview_data.do_bits = 0x00;
+    } else if (strcmp(cmd, "start_washing") == 0) {
+        s_preview_data.state = PLANT_STATE_WASHING;
+        s_preview_data.wash_sub = WASH_SUB_WAIT_HEAT;
+        s_preview_data.do_bits = 0x00;
+    } else if (strcmp(cmd, "confirm_wash") == 0 && s_preview_data.state == PLANT_STATE_WASHING) {
+        if (s_preview_data.wash_sub == WASH_SUB_WAIT_HEAT) {
+            s_preview_data.wash_sub = WASH_SUB_HEATING;
+            s_preview_data.do_bits = DO_PUMP1 | DO_HEATER | DO_DOSER;
+        } else if (s_preview_data.wash_sub == WASH_SUB_WAIT_SUPPLY) {
+            s_preview_data.wash_sub = WASH_SUB_SUPPLY;
+            s_preview_data.do_bits = DO_PUMP1 | DO_HEATER;
+        } else if (s_preview_data.wash_sub == WASH_SUB_WAIT_DRAIN) {
+            s_preview_data.wash_sub = WASH_SUB_DRAIN;
+            s_preview_data.do_bits = DO_PUMP1;
+        }
+    } else if (strcmp(cmd, "reset_fault") == 0) {
+        s_preview_data.state = PLANT_STATE_IDLE;
+        s_preview_data.fault_flags = 0;
+    }
+    return 0;
+}
+esp_err_t mqtt_publish_pump_mask(uint8_t mask)
+{
+    if (s_preview_data.state == PLANT_STATE_MANUAL) {
+        s_preview_data.do_bits = mask;
+    }
+    return 0;
+}
+esp_err_t mqtt_publish_doser_enable(bool en)
+{
+    s_preview_data.doser.enabled = en;
+    s_preview_data.doser.state = en ? DOSER_STATE_RUNNING : DOSER_STATE_OFF;
+    return 0;
+}
+esp_err_t mqtt_publish_heater(bool on)
+{
+    if (s_preview_data.state == PLANT_STATE_MANUAL) {
+        if (on) s_preview_data.do_bits |= DO_HEATER;
+        else    s_preview_data.do_bits &= ~DO_HEATER;
+    }
+    return 0;
+}
 esp_err_t mqtt_publish_sync_request(void)         { return 0; }
 esp_err_t mqtt_publish_silence(void)              { return 0; }
+esp_err_t mqtt_publish_plc_ota_cmd(const char *u) { (void)u; return 0; }
+
+/* ================================================================
+ *  Stub: Ethernet & HMI OTA (for SDL2 simulator / LVGL preview)
+ * ================================================================ */
+
+void eth_get_ip_str(char *buf, size_t len)
+{
+    if (buf && len > 0) snprintf(buf, len, "192.168.88.21");
+}
+
+void ota_hmi_get_status(hmi_ota_status_t *out)
+{
+    if (!out) return;
+    memset(out, 0, sizeof(*out));
+    out->state = HMI_OTA_IDLE;
+    out->rollback_available = true;
+    snprintf(out->running_version, sizeof(out->running_version), "v2.1.0");
+    snprintf(out->running_partition, sizeof(out->running_partition), "ota_0");
+    snprintf(out->next_partition, sizeof(out->next_partition), "ota_1");
+    snprintf(out->build_date, sizeof(out->build_date), "2026-12-21 00:00:00");
+}
+
+const char *ota_hmi_state_str(hmi_ota_state_t st)
+{
+    return (st == HMI_OTA_IDLE) ? "idle" : "pulling";
+}
+
+const char *ota_hmi_get_default_plc_url(void)
+{
+    return "http://192.168.88.10:8088/basic.bin";
+}
+
+esp_err_t ota_hmi_start_pull(const char *url, char *err_buf, size_t err_len)
+{
+    (void)url; (void)err_buf; (void)err_len;
+    return 0;
+}
+
+esp_err_t ota_hmi_rollback(char *err_buf, size_t err_len)
+{
+    (void)err_buf; (void)err_len;
+    return 0;
+}
+
+esp_err_t ota_hmi_confirm_boot(void) { return 0; }
 
 esp_err_t mqtt_publish_settings_pressure(const settings_pressure_t *s)
 {

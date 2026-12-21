@@ -124,19 +124,20 @@ void plant_data_init(void)
         s_data.flow[i].volume = NAN;
     }
     s_data.temperature.value = NAN;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < HMI_COND_CHANNELS; i++) {
         s_data.conductivity[i].conductivity = NAN;
         s_data.conductivity[i].temperature = NAN;
     }
-    /* KWS-306L: до прихода первого MQTT-сообщения данные неизвестны (NAN, offline) */
-    for (int i = 0; i < 2; i++) {
-        s_data.pumps[i].voltage     = NAN;
-        s_data.pumps[i].current     = NAN;
-        s_data.pumps[i].power       = NAN;
-        s_data.pumps[i].energy      = NAN;
-        s_data.pumps[i].temperature = NAN;
-        s_data.pumps[i].online      = false;
-    }
+    /* KWS-306L (вводной 3-фазный счётчик): до первого MQTT-пакета значения NAN */
+    s_data.mains_power = (power_meter_data_t){
+        .ua = NAN, .ub = NAN, .uc = NAN,
+        .ia = NAN, .ib = NAN, .ic = NAN,
+        .pa = NAN, .pb = NAN, .pc = NAN,
+        .p_total = NAN, .energy_total = NAN,
+        .ea = NAN, .eb = NAN, .ec = NAN,
+        .pf = NAN, .freq = NAN, .temp = NAN,
+        .alarm_flags = 0, .relay = false, .online = false,
+    };
 
     // Уставки по умолчанию (до получения актуальных от контроллера или NVS)
     s_data.set_pressure = (settings_pressure_t){
@@ -148,7 +149,7 @@ void plant_data_init(void)
     s_data.set_washing = (settings_washing_t){
         .target_temp_C = 35.0f, .max_temp_C = 40.0f, .t_overshoot_C = 45.0f,
         .hysteresis_C = 2.0f, .heat_timeout_min = 30,
-        .supply_time_min = 20, .drain_time_min = 5
+        .supply_time_min = 20, .drain_time_min = 5, .doser_time_s = 60
     };
     s_data.set_timeouts = (settings_timeouts_t){
         .pump_confirm_ms = 3000, .pump_ramp_ms = 15000, .step_timeout_s = 60
@@ -295,10 +296,10 @@ void plant_data_set_flow(int idx, float flow, float volume, bool ok)
     xSemaphoreGive(s_mutex);
 }
 
-/** Установить данные кондуктометра по индексу (0=s1 .. 3=s4) */
+/** Установить данные кондуктометра по индексу (0=s1 .. 2=s3) */
 void plant_data_set_conductivity(int idx, float cond, float temp, bool ok)
 {
-    if (idx < 0 || idx >= 4) return; // защита от выхода за границы массива
+    if (idx < 0 || idx >= HMI_COND_CHANNELS) return;
     if (!plant_data_try_lock()) {
         ESP_LOGW(TAG, "plant_data lock timeout in set_conductivity");
         return;
@@ -311,15 +312,15 @@ void plant_data_set_conductivity(int idx, float cond, float temp, bool ok)
     xSemaphoreGive(s_mutex);
 }
 
-/** Установить снимок данных счётчика KWS-306L (idx: 0=LP, 1=HP) */
-void plant_data_set_power_meter(int idx, const power_meter_data_t *data)
+/** Установить снимок данных вводного трёхфазного счётчика KWS-306L (Slave 20) */
+void plant_data_set_mains_power(const power_meter_data_t *data)
 {
-    if (idx < 0 || idx >= 2 || !data) return;
+    if (!data) return;
     if (!plant_data_try_lock()) {
-        ESP_LOGW(TAG, "plant_data lock timeout in set_power_meter");
+        ESP_LOGW(TAG, "plant_data lock timeout in set_mains_power");
         return;
     }
-    s_data.pumps[idx] = *data; // структурное копирование
+    s_data.mains_power = *data;
     s_data.dirty_flags |= DIRTY_POWER;
     s_data.last_msg_time_us = esp_timer_get_time();
     xSemaphoreGive(s_mutex);
@@ -382,6 +383,19 @@ void plant_data_set_diagnostics(const diagnostics_t *diag)
     xSemaphoreGive(s_mutex);
 }
 
+/** Установить снимок статуса OTA контроллера ESP32-S3 */
+void plant_data_set_plc_ota(const plc_ota_info_t *ota)
+{
+    if (!ota) return;
+    if (!plant_data_try_lock()) {
+        ESP_LOGW(TAG, "plant_data lock timeout in set_plc_ota");
+        return;
+    }
+    s_data.plc_ota = *ota;
+    s_data.dirty_flags |= DIRTY_DIAGNOSTICS;
+    xSemaphoreGive(s_mutex);
+}
+
 /**
  * Установить статус MQTT-соединения.
  * Не обновляет last_msg_time_us, так как это не данные от контроллера,
@@ -433,29 +447,25 @@ bool plant_data_get_controller_online(void)
     return online;
 }
 
-/* ---- Удобные геттеры для KWS-306L ---- */
+/* ---- Удобный геттер для вводного 3-фазного счётчика KWS-306L ---- */
 
-/**
- * Внутренний помощник: вернуть копию снимка pumps[idx] под мьютексом.
- * При недоступности мьютекса возвращает структуру с .online=false.
- */
-static power_meter_data_t pump_get_copy(int idx)
+power_meter_data_t plant_data_get_mains_power(void)
 {
     power_meter_data_t out = {
-        .voltage = NAN, .current = NAN, .power = NAN,
-        .energy = NAN, .temperature = NAN, .online = false,
+        .ua = NAN, .ub = NAN, .uc = NAN,
+        .ia = NAN, .ib = NAN, .ic = NAN,
+        .pa = NAN, .pb = NAN, .pc = NAN,
+        .p_total = NAN, .energy_total = NAN,
+        .ea = NAN, .eb = NAN, .ec = NAN,
+        .pf = NAN, .freq = NAN, .temp = NAN,
+        .online = false,
     };
-    if (idx < 0 || idx >= 2) return out;
-    /* Конечный таймаут вместо portMAX_DELAY — UI не должен блокироваться надолго */
     if (xSemaphoreTake(s_mutex, pdMS_TO_TICKS(20)) == pdTRUE) {
-        out = s_data.pumps[idx];
+        out = s_data.mains_power;
         xSemaphoreGive(s_mutex);
     }
     return out;
 }
-
-power_meter_data_t plant_data_get_power_lp(void) { return pump_get_copy(0); }
-power_meter_data_t plant_data_get_power_hp(void) { return pump_get_copy(1); }
 
 /* ---- Состояние применения уставок ---- */
 

@@ -122,36 +122,47 @@ static const sensor_meta_t SENSOR_META[] = {
         .location_en = "recycle pipe back to stage-2 pump",
     },
     {
-        /* σ2 — кондуктометр пермеата 1-й ст. ASCII fallback "S2"
-         * и UTF-8 вариант "σ2" (CF 83 32) — оба ищутся. */
+        /* σ1 — кондуктометр исходной воды (-100Т). */
+        .tag = "S1", .tag_alt = "\xCF\x83" "1",
+        .name_ru = "Проводимость исходной воды",
+        .name_en = "Feed water conductivity",
+        .unit = "uS/cm", .range_min = 0, .range_max = 2000,
+        .warn_at = 1000, .alarm_at = 1500,
+        .modbus = "Slave 10 (СЛ21-201-100Т) / ch.1 FEED",
+        .location_ru = "линия подачи исходной воды",
+        .location_en = "feed water supply line",
+    },
+    {
+        /* σ2 — кондуктометр пермеата 1-й ст. (-100Т). */
         .tag = "S2", .tag_alt = "\xCF\x83" "2",
         .name_ru = "Проводимость пермеата 1-й ст.",
         .name_en = "Stage-1 permeate conductivity",
         .unit = "uS/cm", .range_min = 0, .range_max = 50,
         .warn_at = 30, .alarm_at = 40,
-        .modbus = "Slave 10 (SL21 #1) / PERM1",
+        .modbus = "Slave 10 (СЛ21-201-100Т) / ch.2 PERM1",
         .location_ru = "труба пермеата мембраны 1",
         .location_en = "membrane 1 permeate pipe",
     },
     {
+        /* σ3 — кондуктометр товарного пермеата 2-й ст. (-100Т). */
         .tag = "S3", .tag_alt = "\xCF\x83" "3",
         .name_ru = "Проводимость товарного пермеата",
         .name_en = "Product permeate conductivity",
         .unit = "uS/cm", .range_min = 0, .range_max = 20,
         .warn_at = 5, .alarm_at = 10,
-        .modbus = "Slave 11 (SL21 #2) / PERM2",
+        .modbus = "Slave 11 (СЛ21-101-100Т) / ch.1 PERM2",
         .location_ru = "труба мембрана 2 - чистая ёмкость",
         .location_en = "membrane 2 to product tank pipe",
     },
     {
-        .tag = "S4", .tag_alt = "\xCF\x83" "4",
-        .name_ru = "Проводимость концентрата",
-        .name_en = "Concentrate conductivity",
-        .unit = "uS/cm", .range_min = 0, .range_max = 2000,
-        .warn_at = NAN, .alarm_at = NAN,
-        .modbus = "Slave 11 (SL21 #2) / CONC",
-        .location_ru = "дренажная линия концентрата",
-        .location_en = "concentrate drain line",
+        .tag = "T", .tag_alt = NULL,
+        .name_ru = "Температура воды / раствора",
+        .name_en = "Water / CIP solution temperature",
+        .unit = "°C", .range_min = 0, .range_max = 100,
+        .warn_at = 40, .alarm_at = 45,
+        .modbus = "Slave 1 / AI5 / 4-20 mA (0..100 °C)",
+        .location_ru = "бак / контур циркуляции",
+        .location_en = "circulation loop",
     },
 };
 

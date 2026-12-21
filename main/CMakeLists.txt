@@ -7,6 +7,7 @@ set(MAIN_SRCS
     "data/nvs_worker.c"
     "data/alarm_ring.c"
     "net/eth_init.c"
+    "ota/ota_hmi.c"
     "mqtt/mqtt_app.c"
     "mqtt/mqtt_parser.c"
     "ui/ui_main.c"
@@ -51,6 +52,7 @@ set(MAIN_INCLUDES
     "board"
     "data"
     "net"
+    "ota"
     "mqtt"
     "ui"
     "ui/screens"
@@ -74,4 +76,10 @@ idf_component_register(
         mqtt
         json
         esp_timer
+        app_update
+        esp_app_format
+        bootloader_support
+        esp_http_client
+        esp_http_server
+        mbedtls
 )

@@ -40,12 +40,11 @@
 /** Префикс расходомеров (+ Q1, Q2, Q3, Q4) */
 #define MQTT_TOPIC_FLOW_PREFIX      "ro_plant/status/flow/"
 
-/** Префикс кондуктометров (+ s1, s2, s3, s4) — s4 = концентрат (с 2026-05-09) */
+/** Префикс кондуктометров (+ s1, s2, s3 — 3 датчика -100Т: FEED, PERM1, PERM2) */
 #define MQTT_TOPIC_COND_PREFIX      "ro_plant/status/conductivity/"
 
 /**
- * Префикс счётчиков электроэнергии KWS-306L (+ lp, hp).
- * lp = низкого давления (НД-насос), hp = высокого давления (ВД-насос).
+ * Префикс вводного трёхфазного счётчика электроэнергии KWS-306L (+ mains).
  */
 #define MQTT_TOPIC_POWER_PREFIX     "ro_plant/status/power/"
 
@@ -63,6 +62,9 @@
 
 /** Диагностика контроллера: heap, uptime, stack, modbus */
 #define MQTT_TOPIC_DIAGNOSTICS      "ro_plant/status/diagnostics"
+
+/** Статус прошивки и OTA-обновления основного контроллера ESP32-S3 (retained) */
+#define MQTT_TOPIC_CONTROLLER_OTA   "ro_plant/status/ota"
 
 /* Топики команд управления (publish от HMI) */
 
@@ -84,6 +86,9 @@
 /** Запрос полного снимка состояния/настроек/активных аварий (пустой payload) */
 #define MQTT_TOPIC_CMD_SYNC         "ro_plant/command/sync"
 
+/** Команда сетевого OTA-обновления основного контроллера ESP32-S3 */
+#define MQTT_TOPIC_CMD_PLC_OTA      "ro_plant/command/ota"
+
 /* Топики настроек/уставок (publish от HMI) */
 
 /** Настройки давления: p1_max, p3_max, p4_max, filter_dp_warn */
@@ -103,6 +108,12 @@
 /** Статус доступности HMI-дисплея: "online" / "offline" (retained, LWT) */
 #define MQTT_TOPIC_HMI_AVAILABILITY "ro_hmi/availability"
 
+/** Команда сетевого OTA-обновления панели HMI (subscribe от брокера) */
+#define MQTT_TOPIC_HMI_CMD_OTA      "ro_hmi/command/ota"
+
+/** Статус и прогресс OTA-обновления панели HMI (publish retained) */
+#define MQTT_TOPIC_HMI_STATUS_OTA   "ro_hmi/status/ota"
+
 /* ---- Размер буфера для копирования топика в парсере ---- */
 
 /** Размер буфера для копирования топика в парсере.
@@ -111,14 +122,14 @@
 
 /* Compile-time проверка что самый длинный топик помещается в буфер.
  * Самые длинные:
- *  ro_plant/status/conductivity/s4    = 32 байта
- *  ro_plant/status/diagnostics        = 28 байт
- *  ro_plant/status/power/lp           = 25 байт
+ *  ro_plant/status/conductivity/s3    = 32 байта
+ *  ro_plant/status/diagnostics        = 28 байта
+ *  ro_plant/status/power/mains        = 28 байт
  * Запас MQTT_TOPIC_BUF_SIZE - max_topic_len ~= 96 байт хватает на любые
  * будущие расширения топик-структуры. */
-_Static_assert(sizeof("ro_plant/status/conductivity/s4") <= MQTT_TOPIC_BUF_SIZE,
-               "MQTT_TOPIC_BUF_SIZE слишком мал для conductivity/s4");
+_Static_assert(sizeof("ro_plant/status/conductivity/s3") <= MQTT_TOPIC_BUF_SIZE,
+               "MQTT_TOPIC_BUF_SIZE слишком мал для conductivity/s3");
 _Static_assert(sizeof("ro_plant/status/diagnostics") <= MQTT_TOPIC_BUF_SIZE,
                "MQTT_TOPIC_BUF_SIZE слишком мал для diagnostics");
-_Static_assert(sizeof("ro_plant/status/power/lp") <= MQTT_TOPIC_BUF_SIZE,
-               "MQTT_TOPIC_BUF_SIZE слишком мал для power/lp");
+_Static_assert(sizeof("ro_plant/status/power/mains") <= MQTT_TOPIC_BUF_SIZE,
+               "MQTT_TOPIC_BUF_SIZE слишком мал для power/mains");

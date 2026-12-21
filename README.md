@@ -26,6 +26,9 @@ HMI-дисплей на базе комплекта **Waveshare ESP32-P4-NANO + 
 - **Mean Well DRA-60-24** (DIN-рейка, 24 В DC / 2.5 А, 60 Вт; клеммы `DIM +/-` разомкнуты) — общая шина **24 В DC** для всего шкафа автоматики: контроллер `ESP32-S3-POE-ETH-8DI-8RO` (клеммы `7~36V`), модуль аналогового ввода и датчики 4–20 мА, цепи `DI1–DI8`, а также питание HMI-экрана через локальный **понижающий DC-DC 24 В → 5 В** у дверцы шкафа.
 - **Mean Well MDR-40-5** (DIN-рейка, 5 В DC / 6.0 А, 30 Вт, с релейным выходом `DC OK`) — выделенный блок питания для сервера **Orange Pi 5**.
 - **PoE не используется** ни на HMI, ни на основном контроллере.
+- Полные справочники по всему оборудованию, блокам питания, приборам Modbus и программному стеку: [`docs/equipment/README.md`](docs/equipment/README.md).
+- Детализированные схемы питания и внешних подключений шкафа автоматизации (SVG + клеммники `XT1–XT7` + кабельный журнал): [`docs/schematics/README.md`](docs/schematics/README.md).
+- Инструкция по развёртыванию MQTT-брокера (Mosquitto) и хранилища телеметрии (InfluxDB 2.7 + Telegraf) на сервере **Orange Pi 5**: [`docs/server/README.md`](docs/server/README.md).
 
 ## Карта GPIO
 
@@ -202,6 +205,13 @@ idf.py -p PORT flash monitor
 | coredump | data/coredump | 0x720000 | 64 KB | core dump при crash |
 
 Свободно для будущих расширений: ~9 МБ.
+
+### Сетевое обновление прошивки (OTA)
+
+- **Встроенный веб-сервер OTA на порту 80 (`http://<hmi-ip>/`):** русскоязычная страница прямой загрузки `ro_hmi.bin` с ноутбука, скачивания по URL и отката слота, а также REST-эндпоинты `/api/v1/ota/{status,upload,pull,rollback}` (опциональная Basic Auth через `menuconfig` → `RO HMI Configuration` → `OTA Update Settings`).
+- **MQTT Pull с сервера Orange Pi 5:** подписка на `ro_hmi/command/ota` (`{"url":"http://192.168.1.10:8088/ro_hmi.bin"}` или `{"action":"rollback"}`), публикация прогресса в `ro_hmi/status/ota` (QoS 1, retained).
+- **Управление с сенсорного экрана 10.1″:** вкладка **«Отладка»** отображает IP-адрес экрана, версии и слоты HMI/ПЛК, шкалу прогресса и кнопки двухшагового запуска **«Обновить HMI»** / **«Обновить ПЛК»**.
+- **Защита и автооткат:** проверка `chip_id = 0x0012` (`ESP32-P4`) и `project_name = "ro_hmi"` до стирания flash + автоматическое подтверждение валидности через 10 с стабильной работы UI (`esp_ota_mark_app_valid_cancel_rollback`).
 
 ## Ключевые настройки (sdkconfig.defaults)
 

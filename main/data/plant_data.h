@@ -21,8 +21,11 @@
 
 /* ---- Константы ---- */
 
-/** Максимальное количество Modbus-устройств на шине (Waveshare AI + УРЖ + 2× СЛ21 + 2× KWS-306L) */
-#define DIAG_MAX_MB_DEVICES 6
+/** Количество Modbus-устройств на шине RS-485 (Waveshare AI + УРЖ2КМ + СЛ21-201 + СЛ21-101 + KWS-306L) */
+#define DIAG_MAX_MB_DEVICES 5
+
+/** Количество кондуктометров в проекте (3 датчика -100Т: σ1 FEED, σ2 PERM1, σ3 PERM2) */
+#define HMI_COND_CHANNELS   3
 
 /* ---- Перечисления состояний установки ---- */
 
@@ -90,21 +93,27 @@ typedef struct {
     bool  ok;       // Канал исправен
 } flow_channel_t;
 
-/** Канал кондуктометра (s1-s4: FEED, PERM1, PERM2, CONC) */
+/** Канал кондуктометра (s1-s3: FEED, PERM1, PERM2; все датчики -100Т) */
 typedef struct {
     float conductivity; // Электропроводность, мкСм/см (NAN при неисправности)
     float temperature;  // Температура компенсации, градусы C
     bool  ok;           // Канал исправен
 } cond_channel_t;
 
-/** Снимок данных с цифрового счётчика электроэнергии KWS-306L (LP / HP насос). */
+/** Снимок данных с вводного трёхфазного счётчика электроэнергии KWS-306L (Slave 20, L1/L2/L3). */
 typedef struct {
-    float voltage;       // Напряжение, В (NAN если offline)
-    float current;       // Ток, А (NAN если offline)
-    float power;         // Активная мощность, Вт (NAN если offline)
-    float energy;        // Накопленная энергия, кВт·ч (NAN если offline)
-    float temperature;   // Температура счётчика, °C (NAN если offline)
-    bool  online;        // Modbus-устройство отвечает
+    float    ua, ub, uc;        // Фазные напряжения L1/L2/L3, В (NAN если offline)
+    float    ia, ib, ic;        // Фазные токи L1/L2/L3, А
+    float    pa, pb, pc;        // Активная мощность по фазам, Вт
+    float    p_total;           // Суммарная активная мощность установки, Вт
+    float    energy_total;      // Суммарная накопленная энергия установки, кВт·ч
+    float    ea, eb, ec;        // Накопленная энергия по фазам, кВт·ч
+    float    pf;                // Суммарный cos φ
+    float    freq;              // Частота сети, Гц
+    float    temp;              // Температура клеммника счётчика, °C
+    uint16_t alarm_flags;       // Битовая маска аппаратных защит KWS-306L
+    bool     relay;             // Состояние встроенного реле счётчика
+    bool     online;            // Modbus-устройство Slave 20 отвечает
 } power_meter_data_t;
 
 /** Расчётная телеметрия (вычисляется контроллером на основе датчиков) */
@@ -147,6 +156,17 @@ typedef struct {
     uint32_t wdt_stale;              // Битовая маска: какие задачи не отвечают WDT
 } diagnostics_t;
 
+/** Статус OTA-подсистемы основного контроллера ESP32-S3 (из ro_plant/status/ota) */
+typedef struct {
+    char    version[32];        // Версия прошивки ПЛК
+    char    partition[16];      // Активный раздел ПЛК (ota_0 / ota_1)
+    char    state[16];          // Состояние OTA ПЛК (idle / pulling / receiving / rebooting / error)
+    char    error[64];          // Последняя ошибка OTA ПЛК
+    uint8_t progress;           // Прогресс загрузки, %
+    bool    allowed;            // Разрешён ли OTA на ПЛК (SM_IDLE и DO==0)
+    bool    known;              // Получен ли хотя бы один снимок ro_plant/status/ota
+} plc_ota_info_t;
+
 /** Запись журнала аварий */
 typedef struct {
     uint32_t         id;        // Уникальный идентификатор аварии
@@ -173,15 +193,16 @@ typedef struct {
     int cycle_time_min;     // Полный цикл дозирования (работа + пауза), мин
 } settings_doser_t;
 
-/** Уставки химической промывки */
+/** Уставки химической промывки (3 стадии с подачей реагента дозатором RO5) */
 typedef struct {
     float target_temp_C;    // Целевая температура раствора, градусы C
     float max_temp_C;       // Максимально допустимая температура, градусы C
     float t_overshoot_C;    // Аварийный порог перегрева, градусы C
     float hysteresis_C;     // Гистерезис регулирования нагрева, градусы C
     int   heat_timeout_min; // Таймаут нагрева (защита), мин
-    int   supply_time_min;  // Время подачи раствора через мембраны, мин
-    int   drain_time_min;   // Время слива раствора, мин
+    int   supply_time_min;  // Время подачи реагента до мембран, мин
+    int   drain_time_min;   // Время промывки и вывода раствора в отхожую ёмкость, мин
+    int   doser_time_s;     // Время подачи порции реагента дозатором RO5 на 1-й стадии, сек
 } settings_washing_t;
 
 /** Уставки таймаутов */
@@ -223,11 +244,11 @@ typedef struct {
     /* --- Расходомеры --- */
     flow_channel_t flow[4];         // Расходомеры Q1..Q4
 
-    /* --- Кондуктометры --- */
-    cond_channel_t conductivity[4]; // Кондуктометры s1..s4 (FEED, PERM1, PERM2, CONC)
+    /* --- Кондуктометры (3 канала -100Т: σ1 FEED, σ2 PERM1, σ3 PERM2) --- */
+    cond_channel_t conductivity[HMI_COND_CHANNELS];
 
-    /* --- Счётчики электроэнергии KWS-306L (3-фазные) --- */
-    power_meter_data_t pumps[2];    // [0] = LP-насос (НД), [1] = HP-насос (ВД)
+    /* --- Вводной трёхфазный счётчик электроэнергии KWS-306L (Slave 20) --- */
+    power_meter_data_t mains_power;
 
     /* --- Расчётная телеметрия --- */
     telemetry_t telemetry;
@@ -236,6 +257,7 @@ typedef struct {
     interlocks_t   interlocks;      // Блокировки и защиты
     doser_status_t doser;           // Состояние дозатора
     diagnostics_t  diagnostics;     // Диагностика контроллера
+    plc_ota_info_t plc_ota;         // Информация о прошивке и OTA контроллера ESP32-S3
 
     /* --- Статус HMI-панели --- */
     bool    mqtt_connected;         // Соединение MQTT установлено
@@ -371,15 +393,14 @@ void plant_data_set_temperature(float value, bool fault);
 /** Установить данные расходомера (idx: 0=Q1, 1=Q2, 2=Q3, 3=Q4) */
 void plant_data_set_flow(int idx, float flow, float volume, bool ok);
 
-/** Установить данные кондуктометра (idx: 0=s1, 1=s2, 2=s3, 3=s4) */
+/** Установить данные кондуктометра (idx: 0=s1, 1=s2, 2=s3) */
 void plant_data_set_conductivity(int idx, float cond, float temp, bool ok);
 
 /**
- * Установить данные счётчика электроэнергии KWS-306L.
- * @param idx   0 = LP-насос (низкого давления), 1 = HP-насос (высокого давления)
- * @param data  снимок параметров (копируется внутрь plant_data)
+ * Установить данные вводного трёхфазного счётчика электроэнергии KWS-306L (Slave 20).
+ * @param data  снимок параметров по 3 фазам (копируется внутрь plant_data)
  */
-void plant_data_set_power_meter(int idx, const power_meter_data_t *data);
+void plant_data_set_mains_power(const power_meter_data_t *data);
 
 /** Установить расчётную телеметрию (копирование структуры) */
 void plant_data_set_telemetry(const telemetry_t *tel);
@@ -392,6 +413,9 @@ void plant_data_set_doser(doser_state_t state, bool enabled);
 
 /** Установить диагностику контроллера (копирование структуры) */
 void plant_data_set_diagnostics(const diagnostics_t *diag);
+
+/** Установить снимок статуса OTA контроллера ESP32-S3 */
+void plant_data_set_plc_ota(const plc_ota_info_t *ota);
 
 /** Установить статус MQTT-соединения (для отображения на HMI) */
 void plant_data_set_mqtt_status(bool connected);
@@ -412,15 +436,6 @@ bool plant_data_get_controller_online(void);
 /* ---- Удобные геттеры (потокобезопасные, копируют под мьютексом) ---- */
 
 /**
- * Получить копию снимка данных LP-насоса (счётчик KWS-306L).
- * Захватывает мьютекс на время копирования.
- * @return структура с данными; .online=false если timeout мьютекса
+ * Получить копию снимка данных вводного трёхфазного счётчика KWS-306L.
  */
-power_meter_data_t plant_data_get_power_lp(void);
-
-/**
- * Получить копию снимка данных HP-насоса (счётчик KWS-306L).
- * Захватывает мьютекс на время копирования.
- * @return структура с данными; .online=false если timeout мьютекса
- */
-power_meter_data_t plant_data_get_power_hp(void);
+power_meter_data_t plant_data_get_mains_power(void);

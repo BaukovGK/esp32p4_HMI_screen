@@ -17,8 +17,11 @@
 #include "driver/gpio.h"
 #include "freertos/event_groups.h"
 #include "sdkconfig.h"
+#include <stdio.h>
+#include <string.h>
 
 static const char *TAG = "eth";
+static char s_ip_str[20] = "—";
 
 /** Бит события FreeRTOS: IP-адрес получен по DHCP */
 #define ETH_GOT_IP_BIT BIT0
@@ -47,6 +50,7 @@ static void eth_event_handler(void *arg, esp_event_base_t event_base,
             break;
         case ETHERNET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "Ethernet link down");
+            snprintf(s_ip_str, sizeof(s_ip_str), "—");
             /* MQTT status update moved to mqtt_app.c (MQTT_EVENT_DISCONNECTED handler)
                to maintain HAL independence from services layer */
             break;
@@ -61,13 +65,15 @@ static void eth_event_handler(void *arg, esp_event_base_t event_base,
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_ETH_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
-        ESP_LOGI(TAG, "Got IP: " IPSTR, IP2STR(&event->ip_info.ip));
+        snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&event->ip_info.ip));
+        ESP_LOGI(TAG, "Got IP: %s", s_ip_str);
         // Сигнализируем ожидающим задачам о получении IP
         if (s_eth_event_group) {
             xEventGroupSetBits(s_eth_event_group, ETH_GOT_IP_BIT);
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_ETH_LOST_IP) {
         ESP_LOGW(TAG, "Lost IP address");
+        snprintf(s_ip_str, sizeof(s_ip_str), "—");
         /* MQTT status update moved to mqtt_app.c (MQTT_EVENT_DISCONNECTED handler)
            to maintain HAL independence from services layer */
         // Сбросить бит ETH_GOT_IP_BIT при потере IP, чтобы eth_wait_for_ip()
@@ -286,5 +292,11 @@ esp_err_t eth_wait_for_ip(TickType_t timeout_ticks)
     }
     ESP_LOGW(TAG, "Timeout waiting for IP address");
     return ESP_ERR_TIMEOUT;
+}
+
+void eth_get_ip_str(char *buf, size_t len)
+{
+    if (!buf || len == 0) return;
+    snprintf(buf, len, "%s", s_ip_str);
 }
 #endif /* !LVGL_LIVE_PREVIEW */

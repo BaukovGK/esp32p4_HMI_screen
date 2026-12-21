@@ -46,6 +46,8 @@
 #include "ui_main.h"
 // MQTT-клиент для связи с основным контроллером
 #include "mqtt_app.h"
+// Сетевое обновление прошивки HMI (HTTP + MQTT Pull + автооткат)
+#include "ota_hmi.h"
 
 #define ETH_WAIT_TIMEOUT_MS  10000
 
@@ -124,7 +126,20 @@ void app_main(void)
 
     /* 8. Запуск UI-фреймворка (создание экранов, навигационной панели, панели аварий) */
     ui_init(disp);
-    ESP_LOGI(TAG, "UI initialized");
+    /* Первый принудительный рендер кадра ДО включения подсветки, чтобы не показать мусор VRAM */
+    lv_refr_now(disp);
+    if (backlight_set(100) != ESP_OK) {
+        ESP_LOGW(TAG, "backlight_set(100) failed");
+    }
+    ESP_LOGI(TAG, "UI initialized and backlight enabled (100%%)");
+
+    /* 8a. Инициализация OTA-менеджера (чтение версии/раздела, запуск 10с таймера анти-отката) */
+    ret = ota_hmi_init();
+    if (ret == ESP_OK) {
+        ESP_LOGI(TAG, "HMI OTA manager initialized");
+    } else {
+        ESP_LOGW(TAG, "HMI OTA manager init failed: %s", esp_err_to_name(ret));
+    }
 
     /* 9. Ethernet — некритичная ошибка: UI работает и без сети */
     ret = eth_init();
@@ -141,6 +156,12 @@ void app_main(void)
     } else {
         // IP не получен — MQTT не будет работать, но UI продолжит отображаться
         ESP_LOGW(TAG, "Ethernet IP not acquired within 10 s, continuing anyway");
+    }
+
+    /* 10a. Запуск встроенного HTTP-сервера OTA на порту 80 (http://<hmi-ip>/) */
+    ret = ota_hmi_start_http_server();
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "HMI HTTP OTA server start failed: %s", esp_err_to_name(ret));
     }
 
     /* 11. Запуск MQTT-клиента (подписка на ro_plant/status/# и ro_plant/alarms) */

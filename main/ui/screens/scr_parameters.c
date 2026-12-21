@@ -22,8 +22,9 @@
 #define ROWS_PRESSURE     4  // P1..P4
 #define ROWS_TEMPERATURE  1  // T
 #define ROWS_FLOW         4  // Q1..Q4
-#define ROWS_COND         4  // S1..S4 (FEED/PERM1/PERM2/CONC)
+#define ROWS_COND         HMI_COND_CHANNELS  // S1..S3 (-100Т: FEED/PERM1/PERM2)
 #define ROWS_CALC         6  // filter_dp, stage1_feed, recovery2, recovery_sys, sel1, sel2
+#define ROWS_POWER        6  // KWS-306L (L1, L2, L3, P_total, E_total, Ea/Eb/Ec)
 
 /* ---- Хранилище виджетов ---- */
 
@@ -48,6 +49,11 @@ typedef struct {
 
     /* Расчётные показатели */
     lv_obj_t *lbl_calc_val[ROWS_CALC];
+
+    /* Вводной трёхфазный счётчик электроэнергии KWS-306L (Slave 20) */
+    lv_obj_t *lbl_pwr_val[ROWS_POWER];
+    lv_obj_t *lbl_pwr_extra[ROWS_POWER];
+    lv_obj_t *lbl_pwr_status[ROWS_POWER];
 } param_widgets_t;
 
 /* ---- Вспомогательные функции ---- */
@@ -183,12 +189,13 @@ lv_obj_t *scr_parameters_create(lv_obj_t *parent)
         make_row(cont, name, &w->lbl_q_flow[i], &w->lbl_q_vol[i], &w->lbl_q_status[i]);
     }
 
-    /* ---- Conductivity section ---- */
+    /* ---- Conductivity section (3 sensors -100Т) ---- */
     make_section_header(cont, lang_str(STR_LBL_CONDUCTIVITY));
+    static const char *cond_names[ROWS_COND] = {
+        "S1 (исх.)", "S2 (перм.1)", "S3 (перм.2)"
+    };
     for (int i = 0; i < ROWS_COND; i++) {
-        char name[16];
-        snprintf(name, sizeof(name), "S%d", i + 1);
-        make_row(cont, name, &w->lbl_c_val[i], &w->lbl_c_temp[i], &w->lbl_c_status[i]);
+        make_row(cont, cond_names[i], &w->lbl_c_val[i], &w->lbl_c_temp[i], &w->lbl_c_status[i]);
     }
 
     /* ---- Calculated section ---- */
@@ -199,6 +206,17 @@ lv_obj_t *scr_parameters_create(lv_obj_t *parent)
     };
     for (int i = 0; i < ROWS_CALC; i++) {
         make_row(cont, lang_str(calc_ids[i]), &w->lbl_calc_val[i], NULL, NULL);
+    }
+
+    /* ---- 3-Phase Mains Power & Energy section (KWS-306L, Slave 20) ---- */
+    make_section_header(cont, "Электросеть 3ф (KWS-306L)");
+    static const char *pwr_names[ROWS_POWER] = {
+        "Фаза L1", "Фаза L2", "Фаза L3",
+        "Мощность Σ", "Энергия Σ", "По фазам кВт·ч"
+    };
+    for (int i = 0; i < ROWS_POWER; i++) {
+        make_row(cont, pwr_names[i], &w->lbl_pwr_val[i],
+                 &w->lbl_pwr_extra[i], &w->lbl_pwr_status[i]);
     }
 
     lv_obj_set_user_data(cont, w);
@@ -216,7 +234,7 @@ void scr_parameters_update(lv_obj_t *container, const plant_data_t *d, uint32_t 
 {
     param_widgets_t *w = (param_widgets_t *)lv_obj_get_user_data(container);
     if (!w) return;
-    if (!(dirty & (DIRTY_ANALOG | DIRTY_FLOW | DIRTY_CONDUCTIVITY | DIRTY_TELEMETRY))) return;
+    if (!(dirty & (DIRTY_ANALOG | DIRTY_FLOW | DIRTY_CONDUCTIVITY | DIRTY_TELEMETRY | DIRTY_POWER))) return;
 
     char buf[48];
 
@@ -310,4 +328,51 @@ void scr_parameters_update(lv_obj_t *container, const plant_data_t *d, uint32_t 
     ui_fmt_float(buf, sizeof(buf), d->telemetry.sel2, 1,
                  lang_str(STR_UNIT_PERCENT));
     lv_label_set_text(w->lbl_calc_val[5], buf);
+
+    /* 3-Phase Mains Power & Energy (KWS-306L, Slave 20) */
+    const power_meter_data_t *pm = &d->mains_power;
+    if (!pm->online) {
+        for (int i = 0; i < ROWS_POWER; i++) {
+            lv_label_set_text(w->lbl_pwr_val[i], "---");
+            lv_label_set_text(w->lbl_pwr_extra[i], "");
+            lv_label_set_text(w->lbl_pwr_status[i], "Offline");
+            lv_obj_set_style_text_color(w->lbl_pwr_status[i], COLOR_PUMP_FAULT, 0);
+        }
+    } else {
+        const float u_arr[3] = { pm->ua, pm->ub, pm->uc };
+        const float i_arr[3] = { pm->ia, pm->ib, pm->ic };
+        const float p_arr[3] = { pm->pa, pm->pb, pm->pc };
+        for (int ph = 0; ph < 3; ph++) {
+            snprintf(buf, sizeof(buf), "%.1f V / %.2f A",
+                     (double)u_arr[ph], (double)i_arr[ph]);
+            lv_label_set_text(w->lbl_pwr_val[ph], buf);
+            snprintf(buf, sizeof(buf), "%.0f W", (double)p_arr[ph]);
+            lv_label_set_text(w->lbl_pwr_extra[ph], buf);
+            lv_label_set_text(w->lbl_pwr_status[ph], lang_str(STR_STATUS_OK));
+            lv_obj_set_style_text_color(w->lbl_pwr_status[ph], COLOR_TEXT_SECONDARY, 0);
+        }
+
+        snprintf(buf, sizeof(buf), "%.0f W", (double)pm->p_total);
+        lv_label_set_text(w->lbl_pwr_val[3], buf);
+        snprintf(buf, sizeof(buf), "PF %.2f", (double)pm->pf);
+        lv_label_set_text(w->lbl_pwr_extra[3], buf);
+        snprintf(buf, sizeof(buf), "%.1f Hz", (double)pm->freq);
+        lv_label_set_text(w->lbl_pwr_status[3], buf);
+        lv_obj_set_style_text_color(w->lbl_pwr_status[3], COLOR_TEXT_SECONDARY, 0);
+
+        snprintf(buf, sizeof(buf), "%.2f kWh", (double)pm->energy_total);
+        lv_label_set_text(w->lbl_pwr_val[4], buf);
+        snprintf(buf, sizeof(buf), "%.1f °C", (double)pm->temp);
+        lv_label_set_text(w->lbl_pwr_extra[4], buf);
+        lv_label_set_text(w->lbl_pwr_status[4], pm->relay ? "Relay ON" : "Relay OFF");
+        lv_obj_set_style_text_color(w->lbl_pwr_status[4], COLOR_TEXT_SECONDARY, 0);
+
+        snprintf(buf, sizeof(buf), "A:%.1f B:%.1f", (double)pm->ea, (double)pm->eb);
+        lv_label_set_text(w->lbl_pwr_val[5], buf);
+        snprintf(buf, sizeof(buf), "C:%.1f kWh", (double)pm->ec);
+        lv_label_set_text(w->lbl_pwr_extra[5], buf);
+        snprintf(buf, sizeof(buf), "0x%04X", (unsigned)pm->alarm_flags);
+        lv_label_set_text(w->lbl_pwr_status[5], buf);
+        lv_obj_set_style_text_color(w->lbl_pwr_status[5], COLOR_TEXT_SECONDARY, 0);
+    }
 }

@@ -61,6 +61,7 @@ typedef struct {
     lv_obj_t *info_remaining;     /* "17:26" */
     lv_obj_t *info_temp_cur;      /* "32.8°" */
     lv_obj_t *info_temp_tgt;      /* "35.0°" */
+    lv_obj_t *mnemo_lbl;          /* текстовое описание текущей стадии на схеме */
 
     /* Правая колонка — Состояние оборудования */
     lv_obj_t *eq_pump_pre_badge;
@@ -71,9 +72,11 @@ typedef struct {
 
     /* Действия */
     lv_obj_t *btn_heat;
+    lv_obj_t *lbl_btn_heat;
     lv_obj_t *btn_supply;
     lv_obj_t *btn_drain;
     lv_obj_t *btn_cancel;
+    lv_obj_t *hint_lbl;
 } washing_widgets_t;
 
 /* ─── helpers ─────────────────────────────────────────────────────── */
@@ -111,10 +114,10 @@ static void map_wash_state(wash_sub_state_t ws, plant_state_t st,
 /* ─── phase track ─────────────────────────────────────────────────── */
 
 static const char *PHASE_NAMES[PHASE_COUNT] = {
-    "Ожидание", "Нагрев", "Подача", "Слив"
+    "Ожидание", "1. Реагент+Нагрев", "2. К мембранам", "3. В отхожую"
 };
 static const char *PHASE_DURATIONS[PHASE_COUNT] = {
-    "", "30 мин", "20 мин", ""
+    "", "30 мин", "20 мин", "5 мин"
 };
 
 static void apply_phase_style(washing_widgets_t *w, int idx, int phase, int done)
@@ -263,7 +266,8 @@ static void create_info_strip(lv_obj_t *parent, washing_widgets_t *w,
 
 /* ─── wash mnemo placeholder ─────────────────────────────────────── */
 
-static void create_wash_mnemo_placeholder(lv_obj_t *parent, int x, int y, int w_px, int h)
+static void create_wash_mnemo_placeholder(lv_obj_t *parent, washing_widgets_t *w,
+                                          int x, int y, int w_px, int h)
 {
     lv_obj_t *p = lv_obj_create(parent);
     lv_obj_set_pos(p, x, y);
@@ -272,17 +276,23 @@ static void create_wash_mnemo_placeholder(lv_obj_t *parent, int x, int y, int w_
     lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0);
     lv_obj_set_style_border_color(p, ui_token_border_strong(), 0);
     lv_obj_set_style_border_width(p, 1, 0);
-    /* dashed border эмулируется через opacity. */
     lv_obj_set_style_radius(p, UI_RADIUS_MD, 0);
-    lv_obj_set_style_pad_all(p, 0, 0);
+    lv_obj_set_style_pad_all(p, UI_GAP_LG, 0);
     lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *lbl = lv_label_create(p);
-    lv_label_set_text(lbl, "Мнемосхема промывки\n(в разработке)");
-    lv_obj_set_style_text_color(lbl, ui_token_text_muted(), 0);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(lbl, LV_PCT(90));
+    lv_label_set_text(lbl,
+        "Трёхстадийная химическая мойка мембран (CIP):\n"
+        "1) Подача реагента дозатором RO5 + нагрев ТЭНом RO4 и циркуляция насосом RO1\n"
+        "2) Полный стоп -> переключение кранов -> подача раствора к мембранам насосом RO1\n"
+        "3) Полный стоп -> переключение кранов -> промывка и вывод раствора в отхожую ёмкость насосом RO1");
+    lv_obj_set_style_text_color(lbl, ui_token_text_secondary(), 0);
     lv_obj_set_style_text_font(lbl, UI_FONT_MD, 0);
     lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(lbl);
+    w->mnemo_lbl = lbl;
 }
 
 /* ─── right column: equipment status panel ───────────────────────── */
@@ -333,19 +343,36 @@ static void update_status_badge(lv_obj_t *badge, bool on)
 
 /* ─── right column: action button ────────────────────────────────── */
 
+static void on_wash_step1_btn(lv_event_t *e)
+{
+    plant_state_t st = PLANT_STATE_UNKNOWN;
+    wash_sub_state_t ws = WASH_SUB_NONE;
+    if (plant_data_lock(10)) {
+        const plant_data_t *d = plant_data_get();
+        st = d->state;
+        ws = d->wash_sub;
+        plant_data_unlock();
+    }
+    if (st == PLANT_STATE_WASHING && ws == WASH_SUB_WAIT_HEAT) {
+        ui_evt_confirm_wash(e);
+    } else {
+        ui_evt_start_washing(e);
+    }
+}
+
 static lv_obj_t *create_action_btn(lv_obj_t *parent, const char *text,
                                     lv_color_t bg, bool disabled,
-                                    lv_event_cb_t cb)
+                                    lv_event_cb_t cb, lv_obj_t **out_lbl)
 {
     lv_obj_t *btn = lv_button_create(parent);
     lv_obj_set_size(btn, LV_PCT(100), 40);
     lv_obj_set_style_radius(btn, UI_RADIUS_MD, 0);
     lv_obj_set_style_bg_color(btn, bg, 0);
+    lv_obj_set_style_bg_color(btn, ui_token_bg_mute(), LV_STATE_DISABLED);
     lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_border_width(btn, 0, 0);
     if (disabled) {
         lv_obj_add_state(btn, LV_STATE_DISABLED);
-        lv_obj_set_style_bg_color(btn, ui_token_bg_mute(), LV_STATE_DISABLED);
     }
     if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
 
@@ -354,6 +381,7 @@ static lv_obj_t *create_action_btn(lv_obj_t *parent, const char *text,
     lv_obj_set_style_text_color(lbl, ui_token_text_inverse(), 0);
     lv_obj_set_style_text_font(lbl, UI_FONT_SM, 0);
     lv_obj_center(lbl);
+    if (out_lbl) *out_lbl = lbl;
 
     return btn;
 }
@@ -421,10 +449,10 @@ lv_obj_t *scr_washing_create(lv_obj_t *parent)
     create_info_strip(left, w, 0, y, left_inner_w);
     y += INFO_STRIP_H + UI_GAP_MD;
 
-    /* Wash mnemo placeholder — fills remaining. */
+    /* Wash mnemo summary — fills remaining. */
     int mnemo_h = CONTENT_INNER_H - 2 * UI_GAP_MD - y;
     if (mnemo_h > 100) {
-        create_wash_mnemo_placeholder(left, 0, y, left_inner_w, mnemo_h);
+        create_wash_mnemo_placeholder(left, w, 0, y, left_inner_w, mnemo_h);
     }
 
     /* ─── Right column: 3 stacked cards ──────────────────────────── */
@@ -455,11 +483,11 @@ lv_obj_t *scr_washing_create(lv_obj_t *parent)
     lv_obj_set_style_text_font(t1, UI_FONT_XS, 0);
     lv_obj_set_style_pad_bottom(t1, UI_GAP_XS, 0);
 
-    w->eq_pump_pre_badge = create_status_row(card1, "Преднагнетания", false);
+    w->eq_pump_pre_badge = create_status_row(card1, "Насос мойки (RO1)", false);
     w->eq_heater_badge   = create_status_row(card1, "Нагреватель (RO4)", false);
-    w->eq_pump_st1_badge = create_status_row(card1, "Насос 1-й ст.", false);
-    w->eq_pump_st2_badge = create_status_row(card1, "Насос 2-й ст.", false);
-    w->eq_doser_badge    = create_status_row(card1, "Дозатор", false);
+    w->eq_doser_badge    = create_status_row(card1, "Дозатор реагента (RO5)", false);
+    w->eq_pump_st1_badge = create_status_row(card1, "Насос 1-й ст. (RO2)", false);
+    w->eq_pump_st2_badge = create_status_row(card1, "Насос 2-й ст. (RO3)", false);
 
     /* Card 2: Действия. */
     int card2_h = 220;
@@ -484,22 +512,19 @@ lv_obj_t *scr_washing_create(lv_obj_t *parent)
     lv_obj_set_style_text_font(t2, UI_FONT_XS, 0);
     lv_obj_set_style_pad_bottom(t2, UI_GAP_XS, 0);
 
-    w->btn_heat   = create_action_btn(card2, "Начать нагрев",
+    w->btn_heat   = create_action_btn(card2, "Начать химмойку",
                                        ui_token_accent(), true,
-                                       ui_evt_start_washing);
-    w->btn_supply = create_action_btn(card2, "Подтвердить подачу",
+                                       on_wash_step1_btn, &w->lbl_btn_heat);
+    w->btn_supply = create_action_btn(card2, "Подтвердить подачу к мембр.",
                                        ui_token_accent(), true,
-                                       ui_evt_confirm_wash);
-    w->btn_drain  = create_action_btn(card2, "Подтвердить слив",
-                                       ui_token_bg_elev(), /* placeholder color */
-                                       true,
-                                       ui_evt_confirm_wash);
-    /* (TODO: distinct events for confirm_supply / confirm_drain — пока общий) */
-    lv_obj_set_style_bg_color(w->btn_drain, ui_token_text_muted(), 0);
+                                       ui_evt_confirm_wash, NULL);
+    w->btn_drain  = create_action_btn(card2, "Подтвердить промывку / слив",
+                                       ui_token_accent(), true,
+                                       ui_evt_confirm_wash, NULL);
 
     w->btn_cancel = create_action_btn(card2, "Отменить мойку",
                                        ui_token_danger(), false,
-                                       ui_evt_stop);
+                                       ui_evt_stop, NULL);
 
     /* Card 3: Подсказка. */
     int card3_h = CONTENT_INNER_H - (right_y_cursor - PAGE_PAD);
@@ -526,10 +551,10 @@ lv_obj_t *scr_washing_create(lv_obj_t *parent)
         lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(hint, LV_PCT(100));
         lv_label_set_text(hint,
-            "Когда нагрев достигнет уставки 35°C — переключите вручную "
-            "клапаны на циркуляцию и нажмите «Подтвердить подачу».");
+            "Подготовьте контур химмойки и нажмите «Начать химмойку».");
         lv_obj_set_style_text_color(hint, ui_token_text_secondary(), 0);
         lv_obj_set_style_text_font(hint, UI_FONT_SM, 0);
+        w->hint_lbl = hint;
     }
 
     return root;
@@ -573,29 +598,107 @@ void scr_washing_update(lv_obj_t *container, const plant_data_t *data, uint32_t 
         lv_label_set_text(w->info_remaining, "--:--");
     }
 
-    /* Equipment status — по DI/DO битам. */
-    update_status_badge(w->eq_pump_pre_badge, (data->di & DI_PUMP1_CONF) != 0);
-    update_status_badge(w->eq_pump_st1_badge, (data->di & DI_PUMP2_CONF) != 0);
-    update_status_badge(w->eq_pump_st2_badge, (data->di & DI_PUMP3_CONF) != 0);
-    update_status_badge(w->eq_doser_badge,    data->doser.enabled);
-    /* Нагреватель — по DO биту (TODO: уточнить какой бит). */
-    update_status_badge(w->eq_heater_badge, (data->do_bits & 0x08) != 0);
+    /* Обновление длительностей стадий по текущим уставкам */
+    char dur_buf[24];
+    if (w->phase_dur[1]) {
+        snprintf(dur_buf, sizeof(dur_buf), "%dм/%dс",
+                 data->set_washing.heat_timeout_min, data->set_washing.doser_time_s);
+        lv_label_set_text(w->phase_dur[1], dur_buf);
+    }
+    if (w->phase_dur[2]) {
+        snprintf(dur_buf, sizeof(dur_buf), "%d мин", data->set_washing.supply_time_min);
+        lv_label_set_text(w->phase_dur[2], dur_buf);
+    }
+    if (w->phase_dur[3]) {
+        snprintf(dur_buf, sizeof(dur_buf), "%d мин", data->set_washing.drain_time_min);
+        lv_label_set_text(w->phase_dur[3], dur_buf);
+    }
 
-    /* Кнопки — enable/disable по wash_sub. */
+    /* Equipment status — фактическое состояние реле RO1..RO5 во время мойки.
+     * Во время химмойки работает ТОЛЬКО насос RO1 (RO2 и RO3 всегда ВЫКЛ). */
+    update_status_badge(w->eq_pump_pre_badge, (data->do_bits & DO_PUMP1) != 0);
+    update_status_badge(w->eq_heater_badge,   (data->do_bits & DO_HEATER) != 0);
+    update_status_badge(w->eq_doser_badge,    (data->do_bits & DO_DOSER) != 0);
+    update_status_badge(w->eq_pump_st1_badge, (data->do_bits & DO_PUMP2) != 0);
+    update_status_badge(w->eq_pump_st2_badge, (data->do_bits & DO_PUMP3) != 0);
+
+    /* Кнопки — enable/disable по state и wash_sub. */
     if (w->btn_heat) {
-        bool en = (data->wash_sub == WASH_SUB_WAIT_HEAT) ||
-                  (data->state != PLANT_STATE_WASHING && data->state != PLANT_STATE_FAULT);
-        if (en) lv_obj_remove_state(w->btn_heat, LV_STATE_DISABLED);
-        else    lv_obj_add_state(w->btn_heat, LV_STATE_DISABLED);
+        bool in_wait_heat = (data->state == PLANT_STATE_WASHING &&
+                             data->wash_sub == WASH_SUB_WAIT_HEAT);
+        bool can_enter    = (data->state == PLANT_STATE_IDLE);
+        if (w->lbl_btn_heat) {
+            lv_label_set_text(w->lbl_btn_heat,
+                in_wait_heat ? "Запустить реагент + нагрев" : "Режим химмойки");
+        }
+        if (in_wait_heat || can_enter) lv_obj_remove_state(w->btn_heat, LV_STATE_DISABLED);
+        else                           lv_obj_add_state(w->btn_heat, LV_STATE_DISABLED);
     }
     if (w->btn_supply) {
-        bool en = (data->wash_sub == WASH_SUB_WAIT_SUPPLY);
+        bool en = (data->state == PLANT_STATE_WASHING &&
+                   data->wash_sub == WASH_SUB_WAIT_SUPPLY);
         if (en) lv_obj_remove_state(w->btn_supply, LV_STATE_DISABLED);
         else    lv_obj_add_state(w->btn_supply, LV_STATE_DISABLED);
     }
     if (w->btn_drain) {
-        bool en = (data->wash_sub == WASH_SUB_WAIT_DRAIN);
+        bool en = (data->state == PLANT_STATE_WASHING &&
+                   data->wash_sub == WASH_SUB_WAIT_DRAIN);
         if (en) lv_obj_remove_state(w->btn_drain, LV_STATE_DISABLED);
         else    lv_obj_add_state(w->btn_drain, LV_STATE_DISABLED);
+    }
+
+    /* Динамическая подсказка оператору для каждой стадии и паузы переключения кранов */
+    if (w->hint_lbl) {
+        char hbuf[256];
+        if (data->state != PLANT_STATE_WASHING) {
+            snprintf(hbuf, sizeof(hbuf),
+                     "Переведите установку в ожидание (IDLE), проверьте краны бака химмойки "
+                     "и нажмите «Режим химмойки».");
+        } else {
+            switch (data->wash_sub) {
+            case WASH_SUB_WAIT_HEAT:
+                snprintf(hbuf, sizeof(hbuf),
+                         "Всё оборудование остановлено. Проверьте краны контура нагрева "
+                         "и нажмите «Запустить реагент + нагрев» (дозатор RO5 %d с, ТЭН до %.1f°C).",
+                         data->set_washing.doser_time_s, (double)data->set_washing.target_temp_C);
+                break;
+            case WASH_SUB_HEATING:
+                snprintf(hbuf, sizeof(hbuf),
+                         "Стадия 1: работает насос RO1 + ТЭН RO4 + подача реагента RO5 (%d с). "
+                         "Ожидайте нагрева до %.1f°C — затем насос остановится автоматически.",
+                         data->set_washing.doser_time_s, (double)data->set_washing.target_temp_C);
+                break;
+            case WASH_SUB_WAIT_SUPPLY:
+                snprintf(hbuf, sizeof(hbuf),
+                         "СТОП ДЛЯ ПЕРЕКЛЮЧЕНИЯ КРАНОВ: переключите краны на подачу "
+                         "раствора к мембранам и нажмите «Подтвердить подачу к мембр.».");
+                break;
+            case WASH_SUB_SUPPLY:
+                snprintf(hbuf, sizeof(hbuf),
+                         "Стадия 2: подача раствора к мембранам ТОЛЬКО насосом химмойки RO1 "
+                         "(%d мин, насосы ВД RO2/RO3 отключены).",
+                         data->set_washing.supply_time_min);
+                break;
+            case WASH_SUB_WAIT_DRAIN:
+                snprintf(hbuf, sizeof(hbuf),
+                         "СТОП ДЛЯ ПЕРЕКЛЮЧЕНИЯ КРАНОВ: переключите краны на промывку и вывод "
+                         "раствора в отхожую ёмкость, затем нажмите «Подтвердить промывку / слив».");
+                break;
+            case WASH_SUB_DRAIN:
+                snprintf(hbuf, sizeof(hbuf),
+                         "Стадия 3: промывка и вывод отработанного раствора в отхожую ёмкость "
+                         "насосом RO1 (%d мин, ТЭН и дозатор отключены).",
+                         data->set_washing.drain_time_min);
+                break;
+            case WASH_SUB_DONE:
+                snprintf(hbuf, sizeof(hbuf),
+                         "Химическая мойка завершена, все выходы отключены. Верните краны в рабочее положение.");
+                break;
+            default:
+                snprintf(hbuf, sizeof(hbuf), "Контроль химической мойки мембран.");
+                break;
+            }
+        }
+        lv_label_set_text(w->hint_lbl, hbuf);
     }
 }

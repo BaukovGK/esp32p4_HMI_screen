@@ -329,40 +329,39 @@ static void parse_conductivity(const cJSON *json, const char *name)
     if (strcmp(name, "s1") == 0)      idx = 0;
     else if (strcmp(name, "s2") == 0) idx = 1;
     else if (strcmp(name, "s3") == 0) idx = 2;
-    else if (strcmp(name, "s4") == 0) idx = 3;
 
     if (idx >= 0) plant_data_set_conductivity(idx, c, t, ok);
 }
 
-/* ---- Парсер счётчика электроэнергии KWS-306L ---- */
+/* ---- Парсер вводного трёхфазного счётчика электроэнергии KWS-306L ---- */
 
-/**
- * Парсинг сообщения KWS-306L (ro_plant/status/power/{name}).
- *
- * JSON: {"voltage":230.5, "current":5.2, "power":1205.3,
- *        "energy":12.45, "temperature":45.2, "online":true}
- * Любое из полей V/A/W/kWh/T может быть null, что трактуется как NAN
- * ("датчик не отвечает / нет данных"). Поле online — обязательный bool.
- *
- * @param json JSON-объект сообщения
- * @param name Суффикс топика: "lp" (НД-насос) или "hp" (ВД-насос)
- */
 static void parse_power(const cJSON *json, const char *name)
 {
-    int idx = -1;
-    if (strcmp(name, "lp") == 0)      idx = 0;
-    else if (strcmp(name, "hp") == 0) idx = 1;
-    if (idx < 0) return;
+    if (strcmp(name, "mains") != 0) return;
 
     power_meter_data_t pm = {
-        .voltage     = json_get_float(json, "voltage",     NAN),
-        .current     = json_get_float(json, "current",     NAN),
-        .power       = json_get_float(json, "power",       NAN),
-        .energy      = json_get_float(json, "energy",      NAN),
-        .temperature = json_get_float(json, "temperature", NAN),
-        .online      = json_get_bool (json, "online",      false),
+        .ua           = json_get_float(json, "ua",           NAN),
+        .ub           = json_get_float(json, "ub",           NAN),
+        .uc           = json_get_float(json, "uc",           NAN),
+        .ia           = json_get_float(json, "ia",           NAN),
+        .ib           = json_get_float(json, "ib",           NAN),
+        .ic           = json_get_float(json, "ic",           NAN),
+        .pa           = json_get_float(json, "pa",           NAN),
+        .pb           = json_get_float(json, "pb",           NAN),
+        .pc           = json_get_float(json, "pc",           NAN),
+        .p_total      = json_get_float(json, "p_total",      NAN),
+        .energy_total = json_get_float(json, "energy_total", NAN),
+        .ea           = json_get_float(json, "ea",           NAN),
+        .eb           = json_get_float(json, "eb",           NAN),
+        .ec           = json_get_float(json, "ec",           NAN),
+        .pf           = json_get_float(json, "pf",           NAN),
+        .freq         = json_get_float(json, "freq",         NAN),
+        .temp         = json_get_float(json, "temp",         NAN),
+        .alarm_flags  = (uint16_t)json_get_int(json, "alarm_flags", 0),
+        .relay        = json_get_bool (json, "relay",        false),
+        .online       = json_get_bool (json, "online",       false),
     };
-    plant_data_set_power_meter(idx, &pm);
+    plant_data_set_mains_power(&pm);
 }
 
 /* ---- Подтверждённые контроллером настройки ---- */
@@ -397,6 +396,11 @@ static void parse_config(const cJSON *json, const char *section)
         plant_data_save_settings_doser(&s);
         plant_data_settings_confirm(SETTINGS_DOSER);
     } else if (strcmp(section, "washing") == 0) {
+        int prev_dose = 60;
+        if (plant_data_lock(10)) {
+            prev_dose = plant_data_get()->set_washing.doser_time_s;
+            plant_data_unlock();
+        }
         settings_washing_t s = {
             .target_temp_C = json_get_float(json, "target_temp_C", NAN),
             .max_temp_C = json_get_float(json, "max_temp_C", NAN),
@@ -405,10 +409,12 @@ static void parse_config(const cJSON *json, const char *section)
             .heat_timeout_min = json_get_int(json, "heat_timeout_min", -1),
             .supply_time_min = json_get_int(json, "supply_time_min", -1),
             .drain_time_min = json_get_int(json, "drain_time_min", -1),
+            .doser_time_s = json_get_int(json, "doser_time_s", prev_dose),
         };
         if (!isfinite(s.target_temp_C) || !isfinite(s.max_temp_C) ||
             !isfinite(s.t_overshoot_C) || !isfinite(s.hysteresis_C) ||
-            s.heat_timeout_min < 0 || s.supply_time_min < 0 || s.drain_time_min < 0) return;
+            s.heat_timeout_min < 0 || s.supply_time_min < 0 ||
+            s.drain_time_min < 0 || s.doser_time_s < 0) return;
         plant_data_save_settings_washing(&s);
         plant_data_settings_confirm(SETTINGS_WASHING);
     } else if (strcmp(section, "timeouts") == 0) {
@@ -698,6 +704,20 @@ void mqtt_handle_incoming(const char *topic, int topic_len,
         parse_interlocks(json);                                     // Блокировки
     } else if (strcmp(topic_buf, MQTT_TOPIC_DIAGNOSTICS) == 0) {
         parse_diagnostics(json);                                    // Диагностика
+    } else if (strcmp(topic_buf, MQTT_TOPIC_CONTROLLER_OTA) == 0) {
+        plc_ota_info_t ota = {0};
+        const cJSON *jv = cJSON_GetObjectItemCaseSensitive(json, "version");
+        const cJSON *jp = cJSON_GetObjectItemCaseSensitive(json, "partition");
+        const cJSON *js = cJSON_GetObjectItemCaseSensitive(json, "state");
+        const cJSON *je = cJSON_GetObjectItemCaseSensitive(json, "error");
+        if (jv && cJSON_IsString(jv)) snprintf(ota.version, sizeof(ota.version), "%s", jv->valuestring);
+        if (jp && cJSON_IsString(jp)) snprintf(ota.partition, sizeof(ota.partition), "%s", jp->valuestring);
+        if (js && cJSON_IsString(js)) snprintf(ota.state, sizeof(ota.state), "%s", js->valuestring);
+        if (je && cJSON_IsString(je)) snprintf(ota.error, sizeof(ota.error), "%s", je->valuestring);
+        ota.progress = (uint8_t)json_get_int(json, "progress", 0);
+        ota.allowed  = json_get_bool(json, "allowed", false);
+        ota.known    = true;
+        plant_data_set_plc_ota(&ota);
     } else if (strcmp(topic_buf, MQTT_TOPIC_ALARMS) == 0) {
         parse_alarm(json);                                          // Аварии
     }

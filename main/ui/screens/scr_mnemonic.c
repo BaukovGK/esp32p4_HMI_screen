@@ -68,10 +68,13 @@ typedef struct {
     lv_obj_t *pump_pre;
     lv_obj_t *pump_st1;
     lv_obj_t *pump_st2;
-    /* Sensors */
+    /* Sensors (3 кондуктометра -100Т: σ1 FEED, σ2 PERM1, σ3 PERM2) */
     lv_obj_t *s_p1, *s_p2, *s_p3, *s_p4;
     lv_obj_t *s_q1, *s_q2, *s_q3, *s_q4;
-    lv_obj_t *s_sigma2, *s_sigma3, *s_sigma4;
+    lv_obj_t *s_sigma1, *s_sigma2, *s_sigma3;
+    /* Дозатор RO5 на мнемосхеме */
+    lv_obj_t *doser_box;
+    lv_obj_t *doser_lbl;
     /* KPI cards в правой панели — value labels */
     lv_obj_t *kpi_p3;       /* давление 1-й ст. (bar) */
     lv_obj_t *kpi_p4;       /* давление 2-й ст. (bar) */
@@ -79,6 +82,7 @@ typedef struct {
     lv_obj_t *kpi_q3;       /* расход пермеата (m³/h) */
     lv_obj_t *kpi_temp;     /* температура (°C) */
     lv_obj_t *kpi_sigma1;   /* проводимость питания (μS/cm) */
+    lv_obj_t *btn_manual_io;
     lv_obj_t *btn_reset_fault;
 } mnemonic_widgets_t;
 
@@ -148,6 +152,12 @@ static void attach_equipment_click(lv_obj_t *obj, const char *id)
     if (!obj) return;
     lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(obj, on_equipment_click, LV_EVENT_CLICKED, (void *)id);
+}
+
+static void on_manual_io_btn_click(lv_event_t *e)
+{
+    (void)e;
+    ui_equipment_modal_show("manual-do");
 }
 
 /* ─── KPI row helper: "Метка:    Значение [unit]" ─────────────────── */
@@ -334,6 +344,11 @@ static void create_right_panel(lv_obj_t *parent, mnemonic_widgets_t *w)
                      ui_token_bg_mute(), ui_token_text_primary(),
                      40, ui_evt_silence);
 
+    w->btn_manual_io = create_panel_btn(ctrl_card, "Выходы RO1..RO5",
+                     ui_token_warning(), ui_token_text_inverse(),
+                     40, on_manual_io_btn_click);
+    lv_obj_add_flag(w->btn_manual_io, LV_OBJ_FLAG_HIDDEN);
+
     w->btn_reset_fault = create_panel_btn(ctrl_card, lang_str(STR_BTN_RESET_FAULT),
                      ui_token_danger(), ui_token_text_inverse(),
                      40, ui_evt_reset_fault);
@@ -476,7 +491,7 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
         attach_equipment_click(filter_obj, "filter");
     }
 
-    /* Дозатор — простой rect */
+    /* Дозатор реагента RO5 — кликабельный блок (открывает модал AUTO / MANUAL RO5) */
     {
         lv_obj_t *doser = lv_obj_create(canvas);
         lv_obj_set_size(doser, SX(216) - SX(140), SY(305) - SY(265));
@@ -494,10 +509,13 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
         lv_obj_set_style_text_font(lbl, UI_FONT_XS, 0);
         lv_obj_align(lbl, LV_ALIGN_CENTER, 0, -6);
         lv_obj_t *lbl2 = lv_label_create(doser);
-        lv_label_set_text(lbl2, "RO5 OFF");   /* '·' middle-dot отсутствует в Montserrat → используем пробел */
+        lv_label_set_text(lbl2, "RO5 OFF");
         lv_obj_set_style_text_color(lbl2, ui_token_text_secondary(), 0);
         lv_obj_set_style_text_font(lbl2, UI_FONT_XS, 0);
         lv_obj_align(lbl2, LV_ALIGN_CENTER, 0, 6);
+        w->doser_box = doser;
+        w->doser_lbl = lbl2;
+        attach_equipment_click(doser, "doser");
     }
 
     /* Насосы (кликабельные — открывают модал состояния и моточасов) */
@@ -583,23 +601,23 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     };
     w->s_q2 = ui_sensor_create(canvas, &sc);
 
-    /* σ2 (735, 280) — пермеат мембр.1 */
+    /* σ1 (126, 135) — исходная питательная вода (СЛ21-201-100Т, канал 1) */
+    sc = (ui_sensor_config_t){
+        .tap_x = SX(126), .tap_y = SY(210),
+        .circle_x = SX(126), .circle_y = SY(135),
+        .tag = "\xCF\x83" "1",   /* "σ1" */
+        .value = "450", .state = UI_SENSOR_OK,
+    };
+    w->s_sigma1 = ui_sensor_create(canvas, &sc);
+
+    /* σ2 (735, 280) — пермеат мембр.1 (СЛ21-201-100Т, канал 2) */
     sc = (ui_sensor_config_t){
         .tap_x = SX(650), .tap_y = SY(280),
         .circle_x = SX(735), .circle_y = SY(280),
         .tag = "\xCF\x83" "2",   /* "σ2" */
-        .value = "18.4", .state = UI_SENSOR_OK,
+        .value = "12.3", .state = UI_SENSOR_OK,
     };
     w->s_sigma2 = ui_sensor_create(canvas, &sc);
-
-    /* σ4 (790, 135) — концентрат на дренажной линии мембраны 1. */
-    sc = (ui_sensor_config_t){
-        .tap_x = SX(790), .tap_y = SY(210),
-        .circle_x = SX(790), .circle_y = SY(135),
-        .tag = "\xCF\x83" "4",
-        .value = "—", .state = UI_SENSOR_OK,
-    };
-    w->s_sigma4 = ui_sensor_create(canvas, &sc);
 
     /* P4 (380, 425) */
     sc = (ui_sensor_config_t){
@@ -644,9 +662,9 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     ui_sensor_set_click_cb(w->s_q2, on_sensor_click);
     ui_sensor_set_click_cb(w->s_q3, on_sensor_click);
     ui_sensor_set_click_cb(w->s_q4, on_sensor_click);
+    ui_sensor_set_click_cb(w->s_sigma1, on_sensor_click);
     ui_sensor_set_click_cb(w->s_sigma2, on_sensor_click);
     ui_sensor_set_click_cb(w->s_sigma3, on_sensor_click);
-    ui_sensor_set_click_cb(w->s_sigma4, on_sensor_click);
 
     /* ═══ ПРАВАЯ ПАНЕЛЬ: KPI + Controls ════════════════════════════ */
     create_right_panel(root, w);
@@ -713,17 +731,17 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
             ui_token_accent());  /* без warn/alarm — informational */
     }
 
-    /* Кондуктометры (s2 = PERM1 = σ2, s3 = PERM2 = σ3). */
+    /* Кондуктометры (-100Т: s1 = FEED = σ1, s2 = PERM1 = σ2, s3 = PERM2 = σ3). */
     if (dirty & DIRTY_CONDUCTIVITY) {
+        update_sensor_value(w->s_sigma1, data->conductivity[0].conductivity, 0);
         update_sensor_value(w->s_sigma2, data->conductivity[1].conductivity, 1);
         update_sensor_value(w->s_sigma3, data->conductivity[2].conductivity, 1);
-        update_sensor_value(w->s_sigma4, data->conductivity[3].conductivity, 1);
+        update_sensor_health(w->s_sigma1, data->conductivity[0].conductivity, 1000, 1500,
+            data->conductivity[0].ok);
         update_sensor_health(w->s_sigma2, data->conductivity[1].conductivity, 30, 40,
             data->conductivity[1].ok);
         update_sensor_health(w->s_sigma3, data->conductivity[2].conductivity, 5, 10,
             data->conductivity[2].ok);
-        update_sensor_health(w->s_sigma4, data->conductivity[3].conductivity, NAN, NAN,
-            data->conductivity[3].ok);
 
         /* KPI: σ3 — проводимость товарного пермеата (важный показатель),
          * σ1 — проводимость питательной воды (контекст). */
@@ -780,6 +798,34 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
         }
         if (w->pump_st2) {
             ui_pump_set_state(w->pump_st2, pump_state_from_io(data, DO_PUMP3, DI_PUMP3_CONF));
+        }
+    }
+
+    if (dirty & (DIRTY_IO | DIRTY_DOSER | DIRTY_STATE)) {
+        bool ro5_on = (data->do_bits & DO_DOSER) != 0;
+        if (w->doser_lbl) {
+            if (ro5_on) {
+                lv_label_set_text(w->doser_lbl, "RO5 ON");
+                lv_obj_set_style_text_color(w->doser_lbl, ui_token_accent(), 0);
+            } else if (data->state == PLANT_STATE_AUTO && data->doser.enabled) {
+                lv_label_set_text(w->doser_lbl, "RO5 WAIT");
+                lv_obj_set_style_text_color(w->doser_lbl, ui_token_text_secondary(), 0);
+            } else {
+                lv_label_set_text(w->doser_lbl, "RO5 OFF");
+                lv_obj_set_style_text_color(w->doser_lbl, ui_token_text_muted(), 0);
+            }
+        }
+        if (w->doser_box) {
+            lv_obj_set_style_border_color(w->doser_box,
+                ro5_on ? ui_token_accent() : ui_token_border_strong(), 0);
+        }
+    }
+
+    if (w->btn_manual_io) {
+        if (data->state == PLANT_STATE_MANUAL) {
+            lv_obj_remove_flag(w->btn_manual_io, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            lv_obj_add_flag(w->btn_manual_io, LV_OBJ_FLAG_HIDDEN);
         }
     }
 

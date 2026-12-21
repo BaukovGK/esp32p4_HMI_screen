@@ -9,8 +9,13 @@
  */
 #pragma once
 
+#ifndef LVGL_LIVE_PREVIEW
 #include "esp_err.h"
 #include "freertos/FreeRTOS.h"
+#else
+#include "mqtt_app.h"
+#endif
+#include <stddef.h>
 
 /**
  * Инициализация Ethernet (встроенный EMAC) и подключение к сети.
@@ -43,4 +48,9 @@ esp_err_t eth_deinit(void);
  * @param timeout_ticks Максимальное время ожидания в тиках FreeRTOS
  * @return ESP_OK если IP получен, ESP_ERR_TIMEOUT при превышении таймаута
  */
+#ifndef LVGL_LIVE_PREVIEW
 esp_err_t eth_wait_for_ip(TickType_t timeout_ticks);
+#endif
+
+/** Получить строковое представление текущего IPv4-адреса Ethernet (или "—" при отсутствии линка) */
+void eth_get_ip_str(char *buf, size_t len);

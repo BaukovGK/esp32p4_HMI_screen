@@ -236,12 +236,10 @@ static const alarm_text_t ALARM_TEXTS[] = {
     {"RST_DURING_OP", "Restart during operation"},
     {"STEP_TIMEOUT", "AUTO step timeout"},
     {"LOW_HEAP", "Low free heap"},
-    {"PUMP_LP_NO_I", "LP pump has no current"},
-    {"PUMP_HP_NO_I", "HP pump has no current"},
-    {"PUMP_LP_OVT", "LP pump overtemperature"},
-    {"PUMP_HP_OVT", "HP pump overtemperature"},
-    {"KWS_V_OOR", "KWS voltage out of range"},
-    {"KWS_OFFLINE", "KWS meter offline"},
+    {"MAINS_V_OOR", "3-phase mains voltage out of range"},
+    {"MAINS_V_IMB", "3-phase mains voltage imbalance"},
+    {"MAINS_OVT", "KWS-306L power meter overtemperature"},
+    {"KWS_OFFLINE", "KWS-306L power meter offline"},
     {"DEV_CHK_FAIL", "Modbus device health check failed"},
     {"AI_BAD_MODE", "Analog input is not in 4-20 mA mode"},
     {"AI_WRONG_ADDR", "Analog input wrong Modbus address"},
@@ -250,6 +248,9 @@ static const alarm_text_t ALARM_TEXTS[] = {
     {"SL21_RANGE_OOR", "SL21 measurement out of range"},
     {"URZH_RANGE_OOR", "Flowmeter measurement out of range"},
     {"KWS_RANGE_OOR", "KWS measurement out of range"},
+    {"OTA_START", "Network firmware update (OTA) started"},
+    {"OTA_OK", "Firmware update verified"},
+    {"OTA_FAIL", "Firmware update (OTA) failed"},
 };
 
 const char *lang_en_alarm_text(const char *code)

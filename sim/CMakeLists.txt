@@ -95,6 +95,7 @@ include_directories(
     ${MAIN_DIR}/board             # board.h (с LVGL_LIVE_PREVIEW stubs)
     ${MAIN_DIR}/mqtt              # mqtt_app.h (стабится в lvgl_preview.c)
     ${MAIN_DIR}/net
+    ${MAIN_DIR}/ota
 )
 
 # ─── Executable ───────────────────────────────────────────────────

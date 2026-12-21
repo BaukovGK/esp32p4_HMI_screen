@@ -13,7 +13,7 @@
 #include "sdkconfig.h"
 #define SETTINGS_MQTT_BROKER_URI CONFIG_MQTT_BROKER_URI
 #else
-#define SETTINGS_MQTT_BROKER_URI "mqtt://192.168.1.1:1883"
+#define SETTINGS_MQTT_BROKER_URI "mqtt://192.168.88.10:1883"
 #endif
 #include <math.h>
 #include <stdio.h>
@@ -51,6 +51,7 @@ typedef enum {
     F_WASH_HEAT_TIMEOUT,
     F_WASH_SUPPLY,
     F_WASH_DRAIN,
+    F_WASH_DOSER_TIME,
     F_PUMP_CONFIRM,
     F_PUMP_RAMP,
     F_STEP_TIMEOUT,
@@ -77,8 +78,9 @@ static const field_def_t FIELD_DEFS[F_COUNT] = {
     [F_WASH_OVERSHOOT] = { "Аварийная температура", "30..60 °C", false, 30.0f, 60.0f },
     [F_WASH_HYSTERESIS] = { "Гистерезис", "0.5..10.0 °C", false, 0.5f, 10.0f },
     [F_WASH_HEAT_TIMEOUT] = { "Таймаут нагрева", "5..120 мин", true, 5, 120 },
-    [F_WASH_SUPPLY] = { "Время подачи", "5..120 мин", true, 5, 120 },
-    [F_WASH_DRAIN] = { "Время слива", "1..60 мин", true, 1, 60 },
+    [F_WASH_SUPPLY] = { "Время подачи к мембр.", "5..120 мин", true, 5, 120 },
+    [F_WASH_DRAIN] = { "Время промывки / слива", "1..60 мин", true, 1, 60 },
+    [F_WASH_DOSER_TIME] = { "Подача реагента RO5", "0..3600 с (1-я стадия)", true, 0, 3600 },
     [F_PUMP_CONFIRM] = { "Подтверждение насоса", "1000..10000 мс", true, 1000, 10000 },
     [F_PUMP_RAMP] = { "Время разгона", "5000..30000 мс", true, 5000, 30000 },
     [F_STEP_TIMEOUT] = { "Таймаут шага AUTO", "10..600 с", true, 10, 600 },
@@ -92,7 +94,7 @@ static const field_id_t DOSER_FIELDS[] = {
 };
 static const field_id_t WASHING_FIELDS[] = {
     F_WASH_TARGET, F_WASH_MAX, F_WASH_OVERSHOOT, F_WASH_HYSTERESIS,
-    F_WASH_HEAT_TIMEOUT, F_WASH_SUPPLY, F_WASH_DRAIN
+    F_WASH_HEAT_TIMEOUT, F_WASH_SUPPLY, F_WASH_DRAIN, F_WASH_DOSER_TIME
 };
 static const field_id_t TIMEOUT_FIELDS[] = {
     F_PUMP_CONFIRM, F_PUMP_RAMP, F_STEP_TIMEOUT
@@ -168,6 +170,7 @@ static float field_value(field_id_t id, const plant_data_t *data)
     case F_WASH_HEAT_TIMEOUT: return data->set_washing.heat_timeout_min;
     case F_WASH_SUPPLY: return data->set_washing.supply_time_min;
     case F_WASH_DRAIN: return data->set_washing.drain_time_min;
+    case F_WASH_DOSER_TIME: return data->set_washing.doser_time_s;
     case F_PUMP_CONFIRM: return data->set_timeouts.pump_confirm_ms;
     case F_PUMP_RAMP: return data->set_timeouts.pump_ramp_ms;
     case F_STEP_TIMEOUT: return data->set_timeouts.step_timeout_s;
@@ -460,13 +463,15 @@ static void evt_save(lv_event_t *e)
         read_number(w->fields[F_WASH_MAX], false, &s.max_temp_C);
         read_number(w->fields[F_WASH_OVERSHOOT], false, &s.t_overshoot_C);
         read_number(w->fields[F_WASH_HYSTERESIS], false, &s.hysteresis_C);
-        float heat, supply, drain;
+        float heat, supply, drain, doser_s;
         read_number(w->fields[F_WASH_HEAT_TIMEOUT], true, &heat);
         read_number(w->fields[F_WASH_SUPPLY], true, &supply);
         read_number(w->fields[F_WASH_DRAIN], true, &drain);
+        read_number(w->fields[F_WASH_DOSER_TIME], true, &doser_s);
         s.heat_timeout_min = (int)heat;
         s.supply_time_min = (int)supply;
         s.drain_time_min = (int)drain;
+        s.doser_time_s = (int)doser_s;
         plant_data_settings_begin(SETTINGS_WASHING);
         result = mqtt_publish_settings_washing(&s);
         break;
@@ -573,8 +578,8 @@ static void rebuild_panel_content(settings_widgets_t *w)
     } else if (w->current_cat == CAT_NETWORK) {
         make_static_field(fields, "MQTT broker", SETTINGS_MQTT_BROKER_URI);
         make_static_field(fields, "MQTT client", "ro_hmi_<MAC>");
-        make_static_field(fields, "Ethernet", "DHCP");
-        make_static_field(fields, "Modbus RTU", "RS-485 на ESP32-S3");
+        make_static_field(fields, "Ethernet", "DHCP (MikroTik + MyPads 5x100Mb)");
+        make_static_field(fields, "Modbus RTU", "RS-485 9600 8N2 (5 устр.)");
     } else {
         make_static_field(fields, "Прошивка HMI", "v1.0.0-dev");
         make_static_field(fields, "LVGL", "9.2.2");

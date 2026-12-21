@@ -13,6 +13,9 @@
 #include "mqtt_topics.h"
 #include "mqtt_parser.h"
 #include "plant_data.h"
+#include "ota_hmi.h"
+#include "eth_init.h"
+#include "cJSON.h"
 #include "mqtt_client.h"  /* ESP-IDF MQTT client API */
 #include "esp_log.h"
 #include "esp_mac.h"       /* для esp_read_mac */
@@ -69,6 +72,84 @@ static void mqtt_frag_reset(void)
     s_frag_topic_len = 0;
 }
 
+static void publish_hmi_ota_status_snapshot(const hmi_ota_status_t *st)
+{
+    if (!s_client || !st) return;
+
+    char ip_buf[24] = {0};
+    eth_get_ip_str(ip_buf, sizeof(ip_buf));
+
+    char json[384];
+    snprintf(json, sizeof(json),
+             "{\"state\":\"%s\",\"progress\":%u,\"bytes_written\":%lu,\"total_bytes\":%lu,"
+             "\"version\":\"%s\",\"target_version\":\"%s\",\"partition\":\"%s\","
+             "\"next_partition\":\"%s\",\"pending_verify\":%s,\"rollback_available\":%s,"
+             "\"ip\":\"%s\",\"error\":\"%s\"}",
+             ota_hmi_state_str(st->state),
+             (unsigned)st->progress_pct,
+             (unsigned long)st->bytes_written,
+             (unsigned long)st->total_bytes,
+             st->running_version,
+             st->target_version,
+             st->running_partition,
+             st->next_partition,
+             st->pending_verify ? "true" : "false",
+             st->rollback_available ? "true" : "false",
+             ip_buf,
+             st->last_error);
+    esp_mqtt_client_publish(s_client, MQTT_TOPIC_HMI_STATUS_OTA, json, 0, 1, 1);
+}
+
+static void on_hmi_ota_status_changed(const hmi_ota_status_t *st)
+{
+    if (mqtt_client_is_connected()) {
+        publish_hmi_ota_status_snapshot(st);
+    }
+}
+
+static void handle_hmi_ota_command(const char *data, int data_len)
+{
+    char buf[384] = {0};
+    if (data && data_len > 0) {
+        int copy_len = (data_len < (int)sizeof(buf) - 1) ? data_len : (int)sizeof(buf) - 1;
+        memcpy(buf, data, (size_t)copy_len);
+        buf[copy_len] = '\0';
+    }
+
+    /* Пустой payload запускает обновление с дефолтного URL Orange Pi 5 */
+    if (buf[0] == '\0') {
+        char err_msg[96] = {0};
+        ota_hmi_start_pull(NULL, err_msg, sizeof(err_msg));
+        return;
+    }
+
+    cJSON *root = cJSON_Parse(buf);
+    if (!root) {
+        ESP_LOGW(TAG, "Invalid JSON on %s", MQTT_TOPIC_HMI_CMD_OTA);
+        return;
+    }
+
+    char err_msg[96] = {0};
+    cJSON *j_act = cJSON_GetObjectItemCaseSensitive(root, "action");
+    cJSON *j_url = cJSON_GetObjectItemCaseSensitive(root, "url");
+
+    if (j_act && cJSON_IsString(j_act)) {
+        if (strcmp(j_act->valuestring, "rollback") == 0) {
+            ota_hmi_rollback(err_msg, sizeof(err_msg));
+        } else if (strcmp(j_act->valuestring, "confirm") == 0) {
+            ota_hmi_confirm_boot();
+        } else if (strcmp(j_act->valuestring, "pull") == 0) {
+            const char *u = (j_url && cJSON_IsString(j_url)) ? j_url->valuestring : NULL;
+            ota_hmi_start_pull(u, err_msg, sizeof(err_msg));
+        }
+    } else {
+        const char *u = (j_url && cJSON_IsString(j_url)) ? j_url->valuestring : NULL;
+        ota_hmi_start_pull(u, err_msg, sizeof(err_msg));
+    }
+
+    cJSON_Delete(root);
+}
+
 /**
  * Обёртка над mqtt_handle_incoming с подсчётом неизвестных топиков.
  * Проверяет, известен ли топик перед вызовом парсера.
@@ -95,9 +176,16 @@ static void mqtt_handle_incoming_with_stats(const char *topic, int topic_len,
         strcmp(topic_buf, MQTT_TOPIC_DOSER) == 0 ||
         strcmp(topic_buf, MQTT_TOPIC_INTERLOCKS) == 0 ||
         strcmp(topic_buf, MQTT_TOPIC_DIAGNOSTICS) == 0 ||
+        strcmp(topic_buf, MQTT_TOPIC_CONTROLLER_OTA) == 0 ||
         strcmp(topic_buf, MQTT_TOPIC_ALARMS) == 0 ||
-        strcmp(topic_buf, MQTT_TOPIC_AVAILABILITY) == 0
+        strcmp(topic_buf, MQTT_TOPIC_AVAILABILITY) == 0 ||
+        strcmp(topic_buf, MQTT_TOPIC_HMI_CMD_OTA) == 0
     );
+
+    if (strcmp(topic_buf, MQTT_TOPIC_HMI_CMD_OTA) == 0) {
+        handle_hmi_ota_command(data, data_len);
+        return;
+    }
 
     if (!topic_known) {
         s_unknown_topic_count++;
@@ -147,9 +235,18 @@ static void mqtt_event_handler(void *arg, esp_event_base_t base,
         msg_id = esp_mqtt_client_subscribe(s_client, MQTT_TOPIC_AVAILABILITY, 1);
         if (msg_id < 0) ESP_LOGE(TAG, "Failed to subscribe to %s", MQTT_TOPIC_AVAILABILITY);
         else { s_pending_subs++; s_issued_subs++; }
-        /* Публикация доступности HMI (retained) */
+        // Подписка на команды OTA для панели HMI (QoS 1)
+        msg_id = esp_mqtt_client_subscribe(s_client, MQTT_TOPIC_HMI_CMD_OTA, 1);
+        if (msg_id < 0) ESP_LOGE(TAG, "Failed to subscribe to %s", MQTT_TOPIC_HMI_CMD_OTA);
+        else { s_pending_subs++; s_issued_subs++; }
+        /* Публикация доступности и статуса прошивки HMI (retained) */
         msg_id = esp_mqtt_client_publish(s_client, MQTT_TOPIC_HMI_AVAILABILITY, "online", 0, 1, 1);
         if (msg_id < 0) ESP_LOGE(TAG, "Failed to publish availability");
+        {
+            hmi_ota_status_t hmi_st;
+            ota_hmi_get_status(&hmi_st);
+            publish_hmi_ota_status_snapshot(&hmi_st);
+        }
         ESP_LOGI(TAG, "issued %d subscribe requests, awaiting SUBACK", s_issued_subs);
         break;
     }
@@ -327,6 +424,7 @@ esp_err_t mqtt_client_start(void)
     }
 
     // Регистрация обработчика всех событий MQTT
+    ota_hmi_register_notify_cb(on_hmi_ota_status_changed);
     esp_mqtt_client_register_event(s_client, ESP_EVENT_ANY_ID,
                                    mqtt_event_handler, NULL);
     return esp_mqtt_client_start(s_client);
@@ -374,7 +472,9 @@ static bool mqtt_can_publish_command(bool stop)
     int64_t age_us = data->last_msg_time_us > 0
         ? esp_timer_get_time() - data->last_msg_time_us
         : INT64_MAX;
-    bool allowed = data->controller_online && age_us <= 5000000LL;
+    /* Окно свежести 15 с (3 периода publish_interval_s=5с) — исключает ложную
+     * блокировку команд при сетевом джиттере, совпадает с порогом statusbar. */
+    bool allowed = data->controller_online && age_us <= 15000000LL;
     plant_data_unlock();
     return allowed;
 }
@@ -464,6 +564,17 @@ esp_err_t mqtt_publish_silence(void)
     return (ret >= 0) ? ESP_OK : ESP_FAIL;
 }
 
+esp_err_t mqtt_publish_plc_ota_cmd(const char *url)
+{
+    if (!url || url[0] == '\0' || !mqtt_can_publish_command(false)) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    char buf[320];
+    snprintf(buf, sizeof(buf), "{\"url\":\"%s\"}", url);
+    int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_CMD_PLC_OTA, buf, 0, 1, 0);
+    return (ret >= 0) ? ESP_OK : ESP_FAIL;
+}
+
 /* ---- Публикация настроек (уставок) ---- */
 
 /**
@@ -478,9 +589,9 @@ esp_err_t mqtt_publish_silence(void)
 esp_err_t mqtt_publish_settings_pressure(const settings_pressure_t *s)
 {
     if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
-    char buf[128];
+    char buf[160];
     snprintf(buf, sizeof(buf),
-             "{\"p1_max\":%.1f,\"p3_max\":%.1f,\"p4_max\":%.1f,\"filter_dp_warn\":%.1f}",
+             "{\"p1_max\":%.2f,\"p3_max\":%.2f,\"p4_max\":%.2f,\"filter_dp_warn\":%.2f}",
              (double)s->p1_max, (double)s->p3_max, (double)s->p4_max,
              (double)s->filter_dp_warn);
     int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_SET_PRESSURE, buf, 0, 1, 0);
@@ -522,13 +633,13 @@ esp_err_t mqtt_publish_settings_washing(const settings_washing_t *s)
     if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
     char buf[256];
     snprintf(buf, sizeof(buf),
-             "{\"target_temp_C\":%.1f,\"max_temp_C\":%.1f,\"t_overshoot_C\":%.1f,"
-             "\"hysteresis_C\":%.1f,\"heat_timeout_min\":%d,"
-             "\"supply_time_min\":%d,\"drain_time_min\":%d}",
+             "{\"target_temp_C\":%.2f,\"max_temp_C\":%.2f,\"t_overshoot_C\":%.2f,"
+             "\"hysteresis_C\":%.2f,\"heat_timeout_min\":%d,"
+             "\"supply_time_min\":%d,\"drain_time_min\":%d,\"doser_time_s\":%d}",
              (double)s->target_temp_C, (double)s->max_temp_C,
              (double)s->t_overshoot_C, (double)s->hysteresis_C,
              s->heat_timeout_min,
-             s->supply_time_min, s->drain_time_min);
+             s->supply_time_min, s->drain_time_min, s->doser_time_s);
     int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_SET_WASHING, buf, 0, 1, 0);
     return (ret >= 0) ? ESP_OK : ESP_FAIL;
 }
@@ -545,10 +656,10 @@ esp_err_t mqtt_publish_settings_washing(const settings_washing_t *s)
 esp_err_t mqtt_publish_settings_timeouts(const settings_timeouts_t *s)
 {
     if (!mqtt_can_publish_command(false)) return ESP_ERR_INVALID_STATE;
-    char buf[64];
+    char buf[96];
     snprintf(buf, sizeof(buf),
-             "{\"pump_confirm_ms\":%d,\"pump_ramp_ms\":%d}",
-             s->pump_confirm_ms, s->pump_ramp_ms);
+             "{\"pump_confirm_ms\":%d,\"pump_ramp_ms\":%d,\"step_timeout_s\":%d}",
+             s->pump_confirm_ms, s->pump_ramp_ms, s->step_timeout_s);
     int ret = esp_mqtt_client_publish(s_client, MQTT_TOPIC_SET_TIMEOUTS, buf, 0, 1, 0);
     return (ret >= 0) ? ESP_OK : ESP_FAIL;
 }

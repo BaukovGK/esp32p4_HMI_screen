@@ -237,12 +237,10 @@ static const alarm_text_t ALARM_TEXTS[] = {
     {"RST_DURING_OP", "Перезагрузка во время работы"},
     {"STEP_TIMEOUT", "Таймаут шага AUTO"},
     {"LOW_HEAP", "Мало свободной памяти"},
-    {"PUMP_LP_NO_I", "Нет тока насоса НД"},
-    {"PUMP_HP_NO_I", "Нет тока насоса ВД"},
-    {"PUMP_LP_OVT", "Перегрев насоса НД"},
-    {"PUMP_HP_OVT", "Перегрев насоса ВД"},
-    {"KWS_V_OOR", "Напряжение KWS вне допуска"},
-    {"KWS_OFFLINE", "Счётчик KWS не отвечает"},
+    {"MAINS_V_OOR", "Напряжение 3-фазной сети вне допуска"},
+    {"MAINS_V_IMB", "Перекос фазных напряжений на вводе"},
+    {"MAINS_OVT", "Перегрев вводного счётчика KWS-306L"},
+    {"KWS_OFFLINE", "Вводной счётчик KWS-306L не отвечает"},
     {"DEV_CHK_FAIL", "Ошибка проверки Modbus-устройств"},
     {"AI_BAD_MODE", "Канал AI не в режиме 4-20 мА"},
     {"AI_WRONG_ADDR", "Неверный Modbus-адрес AI"},
@@ -251,6 +249,9 @@ static const alarm_text_t ALARM_TEXTS[] = {
     {"SL21_RANGE_OOR", "Измерение СЛ21 вне диапазона"},
     {"URZH_RANGE_OOR", "Измерение УРЖ2КМ вне диапазона"},
     {"KWS_RANGE_OOR", "Измерение KWS вне диапазона"},
+    {"OTA_START", "Запущено сетевое обновление прошивки (OTA)"},
+    {"OTA_OK", "Прошивка МК успешно обновлена / подтверждена"},
+    {"OTA_FAIL", "Ошибка сетевого обновления прошивки (OTA)"},
 };
 
 const char *lang_ru_alarm_text(const char *code)
