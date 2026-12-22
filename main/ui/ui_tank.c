@@ -59,9 +59,14 @@ static void update_water_geometry(ui_tank_ctx_t *ctx, int pct)
         char buf[8];
         snprintf(buf, sizeof(buf), "%d%%", pct);
         lv_label_set_text(ctx->pct_label, buf);
-        /* Центр воды по вертикали */
-        int label_y = water_y + water_h / 2 - 9; /* ~half font height */
-        lv_obj_align(ctx->pct_label, LV_ALIGN_TOP_MID, 0, label_y);
+        /* Центр воды по вертикали с защитой от наезда на заголовок и дно ёмкости */
+        int label_y = water_y + water_h / 2 - 8;
+        int min_y = 24;
+        int max_y = ctx->h - 22;
+        if (label_y < min_y) label_y = min_y;
+        if (label_y > max_y) label_y = max_y;
+        int x_ofs = (ctx->w < 120) ? 16 : 0;
+        lv_obj_align(ctx->pct_label, LV_ALIGN_TOP_MID, x_ofs, label_y);
     }
 }
 
@@ -103,7 +108,7 @@ static void create_level_switch(lv_obj_t *parent, ui_tank_ctx_t *ctx,
     lv_label_set_text(tag, sw->tag ? sw->tag : "");
     lv_obj_set_style_text_color(tag, ui_token_level_sw_stroke(sw->state), 0);
     lv_obj_set_style_text_font(tag, UI_FONT_XS, 0);
-    lv_obj_set_pos(tag, probe_x + 8, sw->y_offset - 6);
+    lv_obj_set_pos(tag, probe_x + 7, sw->y_offset - 7);
     ctx->sw_tags[idx] = tag;
 }
 
@@ -152,28 +157,25 @@ lv_obj_t *ui_tank_create(lv_obj_t *parent, const ui_tank_config_t *cfg)
      * поверх gradient'а воды. Высота столба воды управляется через
      * ui_tank_set_fill() который вызывается из scr_mnemonic_update. */
 
-    /* 4. Название ёмкости — над водой. */
+    /* 4. Название ёмкости — в верхней зоне резервуара (справа от зонда на узких баках). */
     if (cfg->geom.name) {
+        bool narrow = (ctx->w < 120);
         lv_obj_t *name = lv_label_create(shell);
         lv_label_set_text(name, cfg->geom.name);
         lv_obj_set_style_text_color(name, ui_token_text_primary(), 0);
-        lv_obj_set_style_text_font(name, UI_FONT_SM, 0);
-        /* Top-center inside air space — y=12px from top fits any tank. */
-        lv_obj_align(name, LV_ALIGN_TOP_MID, 0, 12);
+        lv_obj_set_style_text_font(name, narrow ? UI_FONT_XS : UI_FONT_SM, 0);
+        lv_obj_align(name, LV_ALIGN_TOP_MID, narrow ? 6 : 0, narrow ? 6 : 8);
     }
 
-    /* 5. Pct label — текст по центру воды. Создаётся даже без воды. */
+    /* 5. Pct label — текст уровня воды (на узких баках смещён вправо от меток DI). */
     lv_obj_t *pct = lv_label_create(shell);
     lv_label_set_text(pct, "0%");
     lv_obj_set_style_text_color(pct, ui_token_text_primary(), 0);
-    lv_obj_set_style_text_font(pct, UI_FONT_MD, 0);
-    /* Halo через outline (не paint-order:stroke в LVGL — используем тень
-     * с радиусом 0 для эффекта обводки). Альтернатива — без halo: текст
-     * 700 weight на воде должен быть достаточно читаемым. */
+    lv_obj_set_style_text_font(pct, (ctx->w < 120) ? UI_FONT_SM : UI_FONT_MD, 0);
     ctx->pct_label = pct;
 
-    /* 6. Стержень-зонд — вертикальная тонкая линия, 16px от левого края. */
-    int probe_x = 16;
+    /* 6. Стержень-зонд — вертикальная тонкая линия, 12px от левого края. */
+    int probe_x = 12;
     lv_obj_t *probe = lv_obj_create(shell);
     lv_obj_set_size(probe, 2, ctx->h - 16);
     lv_obj_set_pos(probe, probe_x - 1, 8);

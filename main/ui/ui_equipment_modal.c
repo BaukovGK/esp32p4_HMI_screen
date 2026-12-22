@@ -73,13 +73,13 @@ static void render_filter_modal(const plant_data_t *data)
     lv_obj_t *body = ui_modal_open("Фильтр", "5 мкм картридж");
     if (!body) return;
 
-    lv_obj_t *s1 = ui_modal_add_section(body, "ΔP — перепад давления (P1 − P2)");
+    lv_obj_t *s1 = ui_modal_add_section(body, "dP - перепад давления (P1 - P2)");
     float dp = data->telemetry.filter_dp;
     float warn = data->set_pressure.filter_dp_warn;
     ui_modal_state_t state = isnan(dp) ? UI_MODAL_STATE_OFFLINE
                                       : (dp >= warn ? UI_MODAL_STATE_WARN : UI_MODAL_STATE_OK);
     char value[32];
-    if (isnan(dp)) snprintf(value, sizeof(value), "—");
+    if (isnan(dp)) snprintf(value, sizeof(value), "--");
     else           snprintf(value, sizeof(value), "%.2f", dp);
     ui_modal_add_current_value(s1, value, "bar", state, modal_state_label(state));
 
@@ -90,9 +90,9 @@ static void render_filter_modal(const plant_data_t *data)
     ui_modal_add_prop_row(s1, "Предупреждение (засорение)", buf);
 
     lv_obj_t *s2 = ui_modal_add_section(body, "Наработка картриджа");
-    ui_modal_add_prop_row(s2, "Использовано", "—");
-    ui_modal_add_prop_row(s2, "До замены", "—");
-    ui_modal_add_prop_row(s2, "Установлен", "—");
+    ui_modal_add_prop_row(s2, "Использовано", "--");
+    ui_modal_add_prop_row(s2, "До замены", "--");
+    ui_modal_add_prop_row(s2, "Установлен", "--");
 }
 
 typedef struct {
@@ -174,10 +174,10 @@ static void render_pump_modal(const pump_meta_t *meta, const plant_data_t *data)
                    (void *)(intptr_t)meta->do_bit);
 
     lv_obj_t *s2 = ui_modal_add_section(body, "Время работы");
-    ui_modal_add_prop_row(s2, "В текущем цикле", "—");
-    ui_modal_add_prop_row(s2, "Запуск цикла", "—");
-    ui_modal_add_prop_row(s2, "Общая наработка", "—");
-    ui_modal_add_prop_row(s2, "Количество пусков", "—");
+    ui_modal_add_prop_row(s2, "В текущем цикле", "--");
+    ui_modal_add_prop_row(s2, "Запуск цикла", "--");
+    ui_modal_add_prop_row(s2, "Общая наработка", "--");
+    ui_modal_add_prop_row(s2, "Количество пусков", "--");
 
     lv_obj_t *s3 = ui_modal_add_section(body, "Характеристики");
     ui_modal_add_prop_row(s3, "Модель", meta->model);
@@ -224,18 +224,18 @@ static void render_membrane_modal(const membrane_meta_t *meta, const plant_data_
 
     lv_obj_t *s1 = ui_modal_add_section(body, "Селективность (NaCl rejection)");
     char value[32];
-    if (isnan(selectivity)) snprintf(value, sizeof(value), "—");
+    if (isnan(selectivity)) snprintf(value, sizeof(value), "--");
     else                    snprintf(value, sizeof(value), "%.1f", selectivity);
     ui_modal_add_current_value(s1, value, "%", state, modal_state_label(state));
 
     lv_obj_t *s2 = ui_modal_add_section(body, "Наработка от последней промывки");
-    ui_modal_add_prop_row(s2, "Прошло", "—");
-    ui_modal_add_prop_row(s2, "Последняя промывка", "—");
-    ui_modal_add_prop_row(s2, "До плановой промывки", "—");
+    ui_modal_add_prop_row(s2, "Прошло", "--");
+    ui_modal_add_prop_row(s2, "Последняя промывка", "--");
+    ui_modal_add_prop_row(s2, "До плановой промывки", "--");
 
     lv_obj_t *s3 = ui_modal_add_section(body, "Общее время работы");
-    ui_modal_add_prop_row(s3, "Наработано", "—");
-    ui_modal_add_prop_row(s3, "Ресурс остался", "—");
+    ui_modal_add_prop_row(s3, "Наработано", "--");
+    ui_modal_add_prop_row(s3, "Ресурс остался", "--");
     ui_modal_add_prop_row(s3, "Тип", meta->type_name);
 }
 
@@ -254,7 +254,7 @@ static void render_doser_modal(const plant_data_t *data)
     ui_modal_add_current_value(s1, st_txt, NULL, st, NULL);
 
     lv_obj_t *s2 = ui_modal_add_section(body, "Управление дозатором");
-    char auto_sub[64];
+    char auto_sub[96];
     snprintf(auto_sub, sizeof(auto_sub), "Цикл AUTO: %d мин раб. / %d мин период",
              data->set_doser.run_time_min, data->set_doser.cycle_time_min);
     add_switch_row(s2, "Циклическое дозирование в AUTO", auto_sub,
@@ -263,11 +263,11 @@ static void render_doser_modal(const plant_data_t *data)
     bool is_manual = (data->state == PLANT_STATE_MANUAL);
     add_switch_row(s2, "Ручное включение дозатора (RO5)",
                    is_manual ? "Прямое управление реле RO5 в MANUAL"
-                             : "Переключите в «Ручной режим» для прямого включения RO5",
+                             : "Переключите в \"Ручной режим\" для прямого включения RO5",
                    ro5_on, is_manual, ui_evt_pump_toggle, (void *)(intptr_t)4);
 
     lv_obj_t *s3 = ui_modal_add_section(body, "Подача реагента при химмойке");
-    char wash_buf[48];
+    char wash_buf[96];
     snprintf(wash_buf, sizeof(wash_buf), "%d сек (на 1-й стадии нагрева)",
              data->set_washing.doser_time_s);
     ui_modal_add_prop_row(s3, "Порция реагента CIP", wash_buf);
@@ -278,28 +278,28 @@ static void render_manual_do_modal(const plant_data_t *data)
     bool is_manual = (data->state == PLANT_STATE_MANUAL);
     lv_obj_t *body = ui_modal_open(
         "Ручное управление RO1..RO5",
-        is_manual ? "Режим MANUAL активен — переключение выходов разрешено"
-                  : "Внимание: переключите установку в «Ручной режим»");
+        is_manual ? "Режим MANUAL активен - переключение выходов разрешено"
+                  : "Внимание: переключите установку в \"Ручной режим\"");
     if (!body) return;
 
     lv_obj_t *s1 = ui_modal_add_section(body, "Релейные выходы ПЛК (Waveshare 8DI-8RO)");
-    add_switch_row(s1, "RO1 — Насос подачи / химмойки",
+    add_switch_row(s1, "RO1 - Насос подачи / химмойки",
                    (data->di & DI_PUMP1_CONF) ? "Контактор DI6: замкнут" : "Контактор DI6: разомкнут",
                    (data->do_bits & DO_PUMP1) != 0, is_manual,
                    ui_evt_pump_toggle, (void *)(intptr_t)0);
-    add_switch_row(s1, "RO2 — Насос ВД 1-й ступени",
+    add_switch_row(s1, "RO2 - Насос ВД 1-й ступени",
                    (data->di & DI_PUMP2_CONF) ? "Контактор DI7: замкнут" : "Контактор DI7: разомкнут",
                    (data->do_bits & DO_PUMP2) != 0, is_manual,
                    ui_evt_pump_toggle, (void *)(intptr_t)1);
-    add_switch_row(s1, "RO3 — Насос 2-й ступени",
+    add_switch_row(s1, "RO3 - Насос 2-й ступени",
                    (data->di & DI_PUMP3_CONF) ? "Контактор DI8: замкнут" : "Контактор DI8: разомкнут",
                    (data->do_bits & DO_PUMP3) != 0, is_manual,
                    ui_evt_pump_toggle, (void *)(intptr_t)2);
-    add_switch_row(s1, "RO4 — Нагреватель раствора (ТЭН)",
+    add_switch_row(s1, "RO4 - Нагреватель раствора (ТЭН)",
                    "Контролируйте температуру по датчику T",
                    (data->do_bits & DO_HEATER) != 0, is_manual,
                    ui_evt_pump_toggle, (void *)(intptr_t)3);
-    add_switch_row(s1, "RO5 — Дозатор реагента",
+    add_switch_row(s1, "RO5 - Дозатор реагента",
                    "Ручная подача реагента / прокачка линии",
                    (data->do_bits & DO_DOSER) != 0, is_manual,
                    ui_evt_pump_toggle, (void *)(intptr_t)4);

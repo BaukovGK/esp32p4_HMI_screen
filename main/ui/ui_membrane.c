@@ -25,8 +25,8 @@ lv_obj_t *ui_membrane_create(lv_obj_t *parent, const ui_membrane_config_t *cfg)
         lv_obj_t *lbl = lv_label_create(shell);
         lv_label_set_text(lbl, cfg->label);
         lv_obj_set_style_text_color(lbl, ui_token_text_primary(), 0);
-        lv_obj_set_style_text_font(lbl, UI_FONT_SM, 0);
-        lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, cfg->h / 3 - 4);
+        lv_obj_set_style_text_font(lbl, (cfg->w <= 128) ? UI_FONT_XS : UI_FONT_SM, 0);
+        lv_obj_align(lbl, LV_ALIGN_TOP_MID, 0, cfg->h / 3 - 5);
     }
 
     /* Decorative divider — горизонтальная dashed-line ниже центра.

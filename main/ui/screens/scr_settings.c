@@ -67,7 +67,7 @@ static const field_def_t FIELD_DEFS[F_COUNT] = {
     [F_P1_MAX] = { "Макс. P1", "1..10 bar", false, 1.0f, 10.0f },
     [F_P3_MAX] = { "Макс. P3", "10..60 bar", false, 10.0f, 60.0f },
     [F_P4_MAX] = { "Макс. P4", "2..20 bar", false, 2.0f, 20.0f },
-    [F_FILTER_DP] = { "ΔP фильтра", "0.5..3.0 bar", false, 0.5f, 3.0f },
+    [F_FILTER_DP] = { "dP фильтра", "0.5..3.0 bar", false, 0.5f, 3.0f },
     [F_DOSER_RUN] = { "Работа дозатора", "1..60 мин, меньше цикла", true, 1, 60 },
     [F_DOSER_CYCLE] = { "Цикл дозатора", "10..1440 мин", true, 10, 1440 },
     [F_WASH_TARGET] = { "Целевая температура", "20..40 °C", false, 20.0f, 40.0f },
@@ -509,7 +509,7 @@ static void evt_save(lv_event_t *e)
     if (result == ESP_OK) {
         w->previous_pending |= section;
         w->editing_mask = 0;
-        lv_label_set_text(w->badge, "Ожидание подтверждения…");
+        lv_label_set_text(w->badge, "Ожидание подтверждения...");
     } else {
         plant_data_settings_error(section);
         lv_label_set_text(w->badge, "Ошибка отправки");
@@ -639,7 +639,7 @@ static void evt_net_save(lv_event_t *e)
         return;
     }
     mqtt_client_reconnect();
-    lv_label_set_text(w->badge, "Сохранено в NVS, переподключение…");
+    lv_label_set_text(w->badge, "Сохранено в NVS, переподключение...");
 }
 
 static void make_static_field(lv_obj_t *parent, const char *name, const char *value)
@@ -747,7 +747,7 @@ static void rebuild_panel_content(settings_widgets_t *w)
             "Стандартный порт Mosquitto: 1883",
             port, 140);
 
-        char user_info[96];
+        char user_info[144];
         snprintf(user_info, sizeof(user_info), "%s  (пароль в Web: ro-hmi.local)",
                  net_cfg.username[0] ? net_cfg.username : "без логина");
         make_static_field(fields, "Логин MQTT (NVS)", user_info);
@@ -774,7 +774,7 @@ static void rebuild_panel_content(settings_widgets_t *w)
     } else {
         hmi_ota_status_t hst;
         ota_hmi_get_status(&hst);
-        char plc_ver[48] = "—";
+        char plc_ver[80] = "--";
         if (plant_data_lock(10)) {
             const plant_data_t *pd = plant_data_get();
             if (pd->plc_ota.version[0]) {
@@ -942,7 +942,7 @@ void scr_settings_update(lv_obj_t *container, const plant_data_t *data, uint32_t
     if (data->settings_error) {
         lv_label_set_text(w->badge, "Ошибка применения");
     } else if (data->settings_pending) {
-        lv_label_set_text(w->badge, "Ожидание подтверждения…");
+        lv_label_set_text(w->badge, "Ожидание подтверждения...");
     } else {
         if (w->previous_pending) lv_label_set_text(w->badge, "Применено");
         w->previous_pending = 0;

@@ -89,14 +89,14 @@ static void make_row(lv_obj_t *parent, const char *name,
     /* Name (fixed width) */
     lv_obj_t *lbl_name = lv_label_create(row);
     lv_label_set_text(lbl_name, name);
-    lv_obj_set_width(lbl_name, 140);
+    lv_obj_set_width(lbl_name, 280);
     lv_obj_set_style_text_color(lbl_name, COLOR_TEXT_PRIMARY, 0);
     lv_obj_set_style_text_font(lbl_name, UI_FONT_16, 0);
 
     /* Value */
     lv_obj_t *lbl_val = lv_label_create(row);
     lv_label_set_text(lbl_val, "---");
-    lv_obj_set_width(lbl_val, 160);
+    lv_obj_set_width(lbl_val, 220);
     lv_obj_set_style_text_color(lbl_val, COLOR_TEXT_VALUE, 0);
     lv_obj_set_style_text_font(lbl_val, UI_FONT_16, 0);
     if (val_out) *val_out = lbl_val;
@@ -104,7 +104,7 @@ static void make_row(lv_obj_t *parent, const char *name,
     /* Extra column (volume / temperature) */
     lv_obj_t *lbl_extra = lv_label_create(row);
     lv_label_set_text(lbl_extra, "");
-    lv_obj_set_width(lbl_extra, 160);
+    lv_obj_set_width(lbl_extra, 220);
     lv_obj_set_style_text_color(lbl_extra, COLOR_TEXT_VALUE, 0);
     lv_obj_set_style_text_font(lbl_extra, UI_FONT_16, 0);
     if (extra_out) *extra_out = lbl_extra;
@@ -112,7 +112,7 @@ static void make_row(lv_obj_t *parent, const char *name,
     /* Status */
     lv_obj_t *lbl_st = lv_label_create(row);
     lv_label_set_text(lbl_st, "");
-    lv_obj_set_width(lbl_st, 100);
+    lv_obj_set_width(lbl_st, 160);
     lv_obj_set_style_text_color(lbl_st, COLOR_TEXT_SECONDARY, 0);
     lv_obj_set_style_text_font(lbl_st, UI_FONT_14, 0);
     if (status_out) *status_out = lbl_st;
@@ -160,7 +160,7 @@ lv_obj_t *scr_parameters_create(lv_obj_t *parent)
     lv_obj_remove_flag(hdr_row, LV_OBJ_FLAG_SCROLLABLE);
 
     const char *col_names[] = {lang_str(STR_HDR_PARAMETER), lang_str(STR_HDR_VALUE), lang_str(STR_HDR_EXTRA), lang_str(STR_HDR_STATUS)};
-    int col_widths[] = {140, 160, 160, 100};
+    int col_widths[] = {280, 220, 220, 160};
     for (int i = 0; i < 4; i++) {
         lv_obj_t *h = lv_label_create(hdr_row);
         lv_label_set_text(h, col_names[i]);
@@ -212,7 +212,7 @@ lv_obj_t *scr_parameters_create(lv_obj_t *parent)
     make_section_header(cont, "Электросеть 3ф (KWS-306L)");
     static const char *pwr_names[ROWS_POWER] = {
         "Фаза L1", "Фаза L2", "Фаза L3",
-        "Мощность Σ", "Энергия Σ", "По фазам кВт·ч"
+        "Мощность общ.", "Энергия общ.", "По фазам кВт*ч"
     };
     for (int i = 0; i < ROWS_POWER; i++) {
         make_row(cont, pwr_names[i], &w->lbl_pwr_val[i],

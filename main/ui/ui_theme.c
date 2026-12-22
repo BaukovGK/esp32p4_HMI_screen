@@ -8,27 +8,25 @@
  * и категории аварии -- используются во всех экранах.
  */
 #include "ui_theme.h"
+#include "ui_tokens.h"
 #include "ui_fonts.h"
 #include "plant_data.h"
 
 /**
- * Инициализация темы LVGL.
- * Создаёт тему по умолчанию (тёмный режим) с акцентным голубым цветом
- * и шрифтом Montserrat 14pt. Устанавливает тёмный фон на активном экране.
+ * Инициализация темы LVGL в соответствии с активной темой ui_tokens (Light / Dark).
  */
 void ui_theme_init(void)
 {
     lv_display_t *disp = lv_display_get_default();
     if (!disp) return;
 
-    // Инициализация стандартной тёмной темы LVGL (dark = true)
+    bool is_dark = (ui_tokens_get_theme() == UI_THEME_DARK);
     lv_theme_t *theme = lv_theme_default_init(disp,
-        COLOR_ACCENT, COLOR_BTN_PRIMARY, true, UI_FONT_14);
+        ui_token_accent(), ui_token_info(), is_dark, UI_FONT_14);
     lv_display_set_theme(disp, theme);
 
-    // Установка тёмного фона на активном экране
     lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_color(scr, COLOR_BG_DARK, 0);
+    lv_obj_set_style_bg_color(scr, ui_token_bg_base(), 0);
     lv_obj_set_style_bg_opa(scr, LV_OPA_COVER, 0);
 }
 

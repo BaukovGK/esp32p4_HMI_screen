@@ -49,6 +49,7 @@ static const lv_image_dsc_t dash_h_img = {
         .cf     = LV_COLOR_FORMAT_ARGB8888,
         .w      = 16,
         .h      = 1,
+        .stride = 16 * 4,
     },
     .data_size = sizeof(dash_h_data),
     .data      = dash_h_data,
@@ -68,6 +69,7 @@ static const lv_image_dsc_t dash_v_img = {
         .cf     = LV_COLOR_FORMAT_ARGB8888,
         .w      = 1,
         .h      = 16,
+        .stride = 1 * 4,
     },
     .data_size = sizeof(dash_v_data),
     .data      = dash_v_data,
@@ -76,6 +78,11 @@ static const lv_image_dsc_t dash_v_img = {
 /* ─── контекст пайпа ──────────────────────────────────────────────── */
 typedef struct {
     lv_point_precise_t pts[2];  /* для INACTIVE lv_line */
+    lv_obj_t          *overlay; /* для ACTIVE / RECYCLE */
+    ui_pipe_kind_t     kind;
+    int                x_step;
+    int                y_step;
+    bool               flowing;
 } pipe_data_t;
 
 static void pipe_data_free_cb(lv_event_t *e)
@@ -252,12 +259,54 @@ lv_obj_t *ui_pipe_segment(lv_obj_t *parent,
         lv_obj_set_style_bg_image_recolor_opa(overlay, LV_OPA_COVER, 0);
     }
 
-    /* Стартовая позиция overlay'а — 0 (по умолчанию).
-     * Анимация двигает её 0 → ±FLOW_PERIOD_PX и обратно (loop). */
-    uint32_t duration = (kind == UI_PIPE_ACTIVE) ? 1400 : 1600;
-    start_flow_anim(overlay, x_step, y_step, duration);
+    /* По умолчанию труба создаётся в статическом состоянии (flowing=false),
+     * чтобы не нагружать CPU 14 бесконечными анимациями при остановленных насосах.
+     * scr_mnemonic_update() включает анимацию по реальным битам DO насосов. */
+    pipe_data_t *d = lv_malloc_zeroed(sizeof(*d));
+    if (d) {
+        d->overlay = overlay;
+        d->kind    = kind;
+        d->x_step  = x_step;
+        d->y_step  = y_step;
+        d->flowing = true; /* принудительно применим переход в false ниже */
+        lv_obj_set_user_data(box, d);
+        lv_obj_add_event_cb(box, pipe_data_free_cb, LV_EVENT_DELETE, NULL);
+        ui_pipe_set_flowing(box, false);
+    }
 
     return box;
+}
+
+void ui_pipe_set_flowing(lv_obj_t *pipe, bool flowing)
+{
+    if (!pipe) return;
+    pipe_data_t *d = lv_obj_get_user_data(pipe);
+    if (!d || !d->overlay) return;
+    if (d->flowing == flowing) return;
+    d->flowing = flowing;
+
+    if (flowing) {
+        if (d->kind == UI_PIPE_ACTIVE) {
+            lv_obj_set_style_bg_color(pipe, pipe_color(UI_PIPE_ACTIVE), 0);
+            lv_obj_set_style_bg_opa(pipe, LV_OPA_COVER, 0);
+        } else {
+            lv_obj_set_style_bg_opa(pipe, LV_OPA_TRANSP, 0);
+        }
+        lv_obj_remove_flag(d->overlay, LV_OBJ_FLAG_HIDDEN);
+        uint32_t duration = (d->kind == UI_PIPE_ACTIVE) ? 1400 : 1600;
+        start_flow_anim(d->overlay, d->x_step, d->y_step, duration);
+    } else {
+        lv_anim_delete(d->overlay, anim_move_x_cb);
+        lv_anim_delete(d->overlay, anim_move_y_cb);
+        lv_obj_add_flag(d->overlay, LV_OBJ_FLAG_HIDDEN);
+        if (d->kind == UI_PIPE_ACTIVE) {
+            lv_obj_set_style_bg_color(pipe, ui_token_pipe(), 0);
+            lv_obj_set_style_bg_opa(pipe, LV_OPA_COVER, 0);
+        } else {
+            lv_obj_set_style_bg_color(pipe, ui_token_info(), 0);
+            lv_obj_set_style_bg_opa(pipe, LV_OPA_40, 0);
+        }
+    }
 }
 
 lv_obj_t *ui_pipe_junction(lv_obj_t *parent, int cx, int cy)

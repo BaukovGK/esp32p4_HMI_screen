@@ -35,24 +35,42 @@
 
 /* ─── helpers ─────────────────────────────────────────────────────── */
 
+static void card_delete_cb(lv_event_t *e)
+{
+    lv_obj_t *card = lv_event_get_current_target(e);
+    lv_obj_t *backdrop = card ? (lv_obj_t *)lv_obj_get_user_data(card) : NULL;
+    if (backdrop) {
+        lv_obj_set_user_data(card, NULL);
+        lv_display_enable_invalidation(NULL, false);
+        lv_obj_delete(backdrop);
+        lv_display_enable_invalidation(NULL, true);
+    }
+}
+
+static void close_modal_card(lv_obj_t *card)
+{
+    if (!card) return;
+    lv_obj_t *backdrop = (lv_obj_t *)lv_obj_get_user_data(card);
+    if (backdrop) {
+        lv_obj_set_user_data(card, NULL);
+        lv_display_enable_invalidation(NULL, false);
+        lv_obj_delete(backdrop);
+        lv_display_enable_invalidation(NULL, true);
+    }
+    lv_obj_delete_async(card);
+}
+
 static void modal_close_event_cb(lv_event_t *e)
 {
-    /* user_data — указатель на overlay. */
-    lv_obj_t *overlay = lv_event_get_user_data(e);
-    if (overlay) {
-        lv_obj_delete_async(overlay);
-    }
+    /* user_data — указатель на card. */
+    lv_obj_t *card = lv_event_get_user_data(e);
+    close_modal_card(card);
 }
 
 static void backdrop_click_cb(lv_event_t *e)
 {
-    /* Закрываем только если клик пришёл ИМЕННО на backdrop (не на card). */
-    lv_obj_t *target = lv_event_get_target(e);
-    lv_obj_t *current = lv_event_get_current_target(e);
-    if (target == current) {
-        lv_obj_t *overlay = lv_event_get_user_data(e);
-        if (overlay) lv_obj_delete_async(overlay);
-    }
+    lv_obj_t *card = lv_event_get_user_data(e);
+    close_modal_card(card);
 }
 
 /* ─── публичный API ───────────────────────────────────────────────── */
@@ -61,37 +79,46 @@ lv_obj_t *ui_modal_open(const char *title, const char *subtitle)
 {
     lv_obj_t *scr = lv_screen_active();
 
-    /* 1. Overlay — корневой объект на весь экран, semi-transparent. */
-    lv_obj_t *overlay = lv_obj_create(scr);
-    lv_obj_set_size(overlay, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_set_pos(overlay, 0, 0);
-    lv_obj_set_style_bg_color(overlay, ((lv_color_t)LV_COLOR_MAKE(0, 0, 0)), 0);
-    lv_obj_set_style_bg_opa(overlay, (LV_OPA_COVER * 60) / 100, 0);
-    lv_obj_set_style_border_width(overlay, 0, 0);
-    lv_obj_set_style_radius(overlay, 0, 0);
-    lv_obj_set_style_pad_all(overlay, 0, 0);
-    lv_obj_remove_flag(overlay, LV_OBJ_FLAG_SCROLLABLE);
-    /* Backdrop click → close (event_cb на overlay, проверка target == this). */
-    lv_obj_add_event_cb(overlay, backdrop_click_cb, LV_EVENT_CLICKED, overlay);
+    /* 1. Backdrop — прозрачный полноэкранный перехватчик кликов вне карточки (БЕЗ детей!).
+     *    Создаётся как sibling карточки card с отключённой инвалидацией: поскольку у backdrop
+     *    нет дочерних объектов, layout карточки card НЕ инвалидирует все 1280×800 пикселей,
+     *    а перерисовывается ТОЛЬКО сама карточка card (~22% экрана, 4 полосы вместо 54!). */
+    lv_display_enable_invalidation(NULL, false);
+    lv_obj_t *backdrop = lv_obj_create(scr);
+    lv_obj_remove_style_all(backdrop);
+    lv_obj_set_pos(backdrop, 0, 0);
+    lv_obj_set_size(backdrop, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_add_flag(backdrop, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(backdrop, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_update_layout(backdrop);
 
-    /* 2. Card — центрированная карточка. */
-    lv_obj_t *card = lv_obj_create(overlay);
+    /* 2. Card — центрированная непрозрачная карточка на scr поверх backdrop.
+     *    Держим invalidation выключенным до lv_obj_center(card), чтобы не зацепить (0,0). */
+    lv_obj_t *card = lv_obj_create(scr);
+    lv_obj_set_user_data(card, backdrop);
+    lv_obj_add_event_cb(card, card_delete_cb, LV_EVENT_DELETE, NULL);
+    lv_obj_add_event_cb(backdrop, backdrop_click_cb, LV_EVENT_CLICKED, card);
     lv_obj_set_size(card, MODAL_W, LV_SIZE_CONTENT);
     lv_obj_set_style_max_height(card, MODAL_H_MAX, 0);
     lv_obj_center(card);
     lv_obj_set_style_bg_color(card, ui_token_bg_card(), 0);
     lv_obj_set_style_bg_opa(card, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(card, UI_RADIUS_LG, 0);
-    lv_obj_set_style_border_width(card, 1, 0);
-    lv_obj_set_style_border_color(card, ui_token_border(), 0);
+    lv_obj_set_style_border_width(card, 2, 0);
+    lv_obj_set_style_border_color(card, ui_token_border_strong(), 0);
+    lv_obj_set_style_outline_width(card, 6, 0);
+    lv_obj_set_style_outline_color(card, ((lv_color_t)LV_COLOR_MAKE(0, 0, 0)), 0);
+    lv_obj_set_style_outline_opa(card, (LV_OPA_COVER * 28) / 100, 0);
+    lv_obj_set_style_outline_pad(card, 0, 0);
     lv_obj_set_style_pad_all(card, 0, 0);
-    lv_obj_set_style_shadow_width(card, 24, 0);
-    lv_obj_set_style_shadow_color(card, ((lv_color_t)LV_COLOR_MAKE(0, 0, 0)), 0);
-    lv_obj_set_style_shadow_opa(card, (LV_OPA_COVER * 30) / 100, 0);
+    lv_obj_set_style_shadow_width(card, 0, 0);
     lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(card, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_set_style_pad_row(card, 0, 0);
     lv_obj_remove_flag(card, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_update_layout(card);
+    lv_display_enable_invalidation(NULL, true);
+    lv_obj_invalidate(card);
 
     /* 3. Header — title + subtitle + close button. */
     lv_obj_t *header = lv_obj_create(card);
@@ -144,7 +171,7 @@ lv_obj_t *ui_modal_open(const char *title, const char *subtitle)
     lv_obj_set_style_border_width(close_btn, 0, 0);
     lv_obj_set_style_pad_all(close_btn, 0, 0);
     lv_obj_set_style_shadow_width(close_btn, 0, 0);
-    lv_obj_add_event_cb(close_btn, modal_close_event_cb, LV_EVENT_CLICKED, overlay);
+    lv_obj_add_event_cb(close_btn, modal_close_event_cb, LV_EVENT_CLICKED, card);
 
     lv_obj_t *x_lbl = lv_label_create(close_btn);
     lv_label_set_text(x_lbl, "x");   /* ASCII fallback; × (U+D7) тоже отсутствует в Montserrat */
@@ -186,28 +213,25 @@ lv_obj_t *ui_modal_open(const char *title, const char *subtitle)
     lv_obj_set_style_border_width(close_text_btn, 1, 0);
     lv_obj_set_style_border_color(close_text_btn, ui_token_border(), 0);
     lv_obj_set_style_shadow_width(close_text_btn, 0, 0);
-    lv_obj_add_event_cb(close_text_btn, modal_close_event_cb, LV_EVENT_CLICKED, overlay);
+    lv_obj_add_event_cb(close_text_btn, modal_close_event_cb, LV_EVENT_CLICKED, card);
     lv_obj_t *close_lbl = lv_label_create(close_text_btn);
     lv_label_set_text(close_lbl, "Закрыть");
     lv_obj_set_style_text_color(close_lbl, ui_token_text_primary(), 0);
     lv_obj_set_style_text_font(close_lbl, UI_FONT_MD, 0);
     lv_obj_center(close_lbl);
 
-    /* Сохранить body в user_data overlay'а — для quick access. */
-    lv_obj_set_user_data(overlay, body);
-
     return body;
 }
 
-void ui_modal_close(lv_obj_t *body_or_overlay)
+void ui_modal_close(lv_obj_t *body_or_card)
 {
-    if (!body_or_overlay) return;
-    /* Найти overlay — пройти вверх по parent'ам. */
-    lv_obj_t *o = body_or_overlay;
-    while (o && lv_obj_get_parent(o) != lv_screen_active()) {
-        o = lv_obj_get_parent(o);
+    if (!body_or_card) return;
+    /* Найти card (прямой потомок active screen). */
+    lv_obj_t *c = body_or_card;
+    while (c && lv_obj_get_parent(c) != lv_screen_active()) {
+        c = lv_obj_get_parent(c);
     }
-    if (o) lv_obj_delete_async(o);
+    if (c) close_modal_card(c);
 }
 
 /* ─── секции и rows ──────────────────────────────────────────────── */
@@ -256,7 +280,7 @@ void ui_modal_add_prop_row(lv_obj_t *section, const char *key, const char *val)
     lv_obj_set_style_text_font(k, UI_FONT_SM, 0);
 
     lv_obj_t *v = lv_label_create(row);
-    lv_label_set_text(v, val ? val : "—");
+    lv_label_set_text(v, val ? val : "--");
     lv_obj_set_style_text_color(v, ui_token_text_primary(), 0);
     lv_obj_set_style_text_font(v, UI_FONT_SM, 0);
 }
@@ -304,7 +328,7 @@ void ui_modal_add_current_value(lv_obj_t *section,
     lv_obj_remove_flag(val_block, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *v = lv_label_create(val_block);
-    lv_label_set_text(v, value ? value : "—");
+    lv_label_set_text(v, value ? value : "--");
     lv_obj_set_style_text_color(v, state_color(state), 0);
     lv_obj_set_style_text_font(v, UI_FONT_XL, 0);
 

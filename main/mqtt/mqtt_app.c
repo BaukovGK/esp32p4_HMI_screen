@@ -84,7 +84,7 @@ static void publish_hmi_ota_status_snapshot(const hmi_ota_status_t *st)
     char ip_buf[24] = {0};
     eth_get_ip_str(ip_buf, sizeof(ip_buf));
 
-    char json[384];
+    char json[512];
     snprintf(json, sizeof(json),
              "{\"state\":\"%s\",\"progress\":%u,\"bytes_written\":%lu,\"total_bytes\":%lu,"
              "\"version\":\"%s\",\"target_version\":\"%s\",\"partition\":\"%s\","
@@ -417,7 +417,7 @@ static esp_err_t mqtt_client_start_locked(void)
         },
         .network.reconnect_timeout_ms = 5000,  // Переподключение каждые 5 сек
         .task.stack_size = 8192,                // Размер стека задачи MQTT
-        .task.priority = 6,                     // Приоритет задачи MQTT
+        .task.priority = 3,                     // Ниже taskLVGL (4), чтобы реконнект без сети не прерывал рендер
         .buffer.size = 4096,                    // Размер буфера приема/передачи (4096 для diagnostics-payload)
     };
 

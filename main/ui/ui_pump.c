@@ -162,26 +162,26 @@ lv_obj_t *ui_pump_create(lv_obj_t *parent, const ui_pump_config_t *cfg)
     ui_pump_ctx_t *ctx = lv_malloc_zeroed(sizeof(*ctx));
     if (!ctx) return NULL;
 
-    /* root container — 52×64 (диаметр + место для label). Размещён по
-     * (cx-26, cy-26) так, чтобы геометрический центр соответствовал
-     * (cx, cy) из конфигурации (= центр насоса в прототипе). */
-    int root_w = PUMP_DIAM;
+    /* root container — шире круга (92×76), чтобы подпись "Преднагн." (73 px)
+     * помещалась целиком без обрезки по краям. Центр круга shell остаётся в (cx, cy). */
+    int root_w = 92;
     int root_h = PUMP_DIAM + 24;   /* + место под label */
     lv_obj_t *root = lv_obj_create(parent);
     lv_obj_set_size(root, root_w, root_h);
-    lv_obj_set_pos(root, cfg->cx - PUMP_R, cfg->cy - PUMP_R);
+    lv_obj_set_pos(root, cfg->cx - root_w / 2, cfg->cy - PUMP_R);
     lv_obj_set_style_bg_opa(root, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(root, 0, 0);
     lv_obj_set_style_pad_all(root, 0, 0);
     lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
     ctx->root = root;
     lv_obj_set_user_data(root, ctx);
     lv_obj_add_event_cb(root, pump_ctx_free_cb, LV_EVENT_DELETE, ctx);
 
-    /* shell — circle 52×52, размещён в верхней части root'а. */
+    /* shell — circle 52×52, горизонтально по центру в верхней части root'а. */
     lv_obj_t *shell = lv_obj_create(root);
     lv_obj_set_size(shell, PUMP_DIAM, PUMP_DIAM);
-    lv_obj_set_pos(shell, 0, 0);
+    lv_obj_align(shell, LV_ALIGN_TOP_MID, 0, 0);
     lv_obj_set_style_radius(shell, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_border_width(shell, 2, 0);
     lv_obj_set_style_pad_all(shell, 0, 0);

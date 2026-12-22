@@ -49,7 +49,7 @@ static portMUX_TYPE         s_mux = portMUX_INITIALIZER_UNLOCKED;
 static SemaphoreHandle_t    s_lock = NULL;
 static hmi_ota_status_t     s_status;
 static hmi_ota_notify_cb_t  s_notify_cb = NULL;
-static char                 s_expected_project[32] = "ro_hmi";
+static char                 s_expected_project[36] = "ro_hmi";
 
 static uint8_t              s_hdr_buf[HMI_OTA_HEADER_MIN_BYTES];
 static size_t               s_hdr_len = 0;
@@ -131,7 +131,7 @@ static const char HMI_OTA_HTML[] =
     "const r=await fetch('/api/v1/config/mqtt',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});"
     "const d=await r.json();$('m_msg').textContent=d.ok?'Сохранено! Переподключение...':('Ошибка: '+(d.error||''));setTimeout(loadCfg,1500);}"
     "async function poll(){try{const r=await fetch('/api/v1/ota/status');const d=await r.json();"
-    "$('hip').textContent=(d.ip&&d.ip!=='—'?d.ip+' / ':'')+'http://ro-hmi.local/';"
+    "$('hip').textContent=(d.ip&&d.ip!=='--'&&d.ip!=='—'?d.ip+' / ':'')+'http://ro-hmi.local/';"
     "$('ver').textContent=d.version+(d.pending_verify?' (самодиагностика 10с)':'')+' ('+d.build_date+')';"
     "$('part').textContent=d.partition+' -> '+d.next_partition;"
     "$('st').textContent=d.state+(d.progress?' ('+d.progress+'%)':'')+(d.error?' — '+d.error:'');"
@@ -227,7 +227,7 @@ static esp_err_t validate_hmi_header(const uint8_t *hdr, size_t len,
     proj[32] = '\0';
     if (s_expected_project[0] != '\0' && strncmp(proj, s_expected_project, 32) != 0) {
         if (err_buf && err_len > 0) {
-            snprintf(err_buf, err_len, "Чужой проект '%s' (ожидался '%s')", proj, s_expected_project);
+            snprintf(err_buf, err_len, "Чужой проект '%.20s' (ожидался '%.20s')", proj, s_expected_project);
         }
         return ESP_ERR_INVALID_ARG;
     }
@@ -236,7 +236,7 @@ static esp_err_t validate_hmi_header(const uint8_t *hdr, size_t len,
     memcpy(ver, &hdr[APP_DESC_VERSION_OFFSET], 32);
     ver[32] = '\0';
     if (out_ver && ver_len > 0) {
-        snprintf(out_ver, ver_len, "%s", ver);
+        snprintf(out_ver, ver_len, "%.*s", (int)(ver_len - 1U), ver);
     }
     return ESP_OK;
 }

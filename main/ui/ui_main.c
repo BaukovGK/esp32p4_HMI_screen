@@ -27,6 +27,7 @@
 #include "esp_lvgl_port.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_task_wdt.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -132,6 +133,10 @@ static void rebuild_ui_locked(void)
 
     s_current = saved;
     s_screen_obj = s_screens[saved].create(s_content);
+    if (s_screens[saved].update && s_screen_obj && plant_data_lock(5)) {
+        s_screens[saved].update(s_screen_obj, plant_data_get(), 0xFFFFFFFFU);
+        plant_data_unlock();
+    }
     ui_tab_id_t tab = screen_to_tab(saved);
     if (tab != UI_TAB_COUNT) ui_tabbar_set_active(s_tabbar, tab);
 
@@ -142,6 +147,11 @@ static void rebuild_ui_locked(void)
 static void refresh_timer_cb(lv_timer_t *timer)
 {
     (void)timer;
+
+    /* Сброс Task WDT изнутри задачи taskLVGL (esp_lvgl_port сам WDT не сбрасывает). */
+    if (esp_task_wdt_status(NULL) == ESP_OK) {
+        esp_task_wdt_reset();
+    }
 
     /* Если ожидается смена темы — сначала rebuild, потом обычный update. */
     if (s_theme_rebuild_pending) {
@@ -220,6 +230,10 @@ void ui_init(lv_display_t *disp)
     lvgl_port_lock(0);
     s_current = SCREEN_DIAGNOSTICS;
     s_screen_obj = s_screens[SCREEN_DIAGNOSTICS].create(s_content);
+    if (s_screens[SCREEN_DIAGNOSTICS].update && s_screen_obj && plant_data_lock(5)) {
+        s_screens[SCREEN_DIAGNOSTICS].update(s_screen_obj, plant_data_get(), 0xFFFFFFFFU);
+        plant_data_unlock();
+    }
     ui_tabbar_set_active(s_tabbar, UI_TAB_DEBUG);
     lvgl_port_unlock();
     vTaskDelay(pdMS_TO_TICKS(10));
@@ -246,6 +260,10 @@ void ui_switch_screen(screen_id_t id)
 
     s_current = id;
     s_screen_obj = s_screens[id].create(s_content);
+    if (s_screens[id].update && s_screen_obj && plant_data_lock(5)) {
+        s_screens[id].update(s_screen_obj, plant_data_get(), 0xFFFFFFFFU);
+        plant_data_unlock();
+    }
 
     /* Подсветить соответствующую вкладку (если есть в MVP-tabbar). */
     ui_tab_id_t tab = screen_to_tab(id);

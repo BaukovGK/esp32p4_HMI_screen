@@ -20,7 +20,7 @@
 #include <stdlib.h>   /* strtof */
 #include <math.h>
 
-#define SENSOR_R     22
+#define SENSOR_R     24
 #define SENSOR_DIAM  (SENSOR_R * 2)
 #define TAP_R        4
 
@@ -216,20 +216,20 @@ lv_obj_t *ui_sensor_create(lv_obj_t *parent, const ui_sensor_config_t *cfg)
     lv_obj_add_flag(divider, LV_OBJ_FLAG_EVENT_BUBBLE);
     ctx->divider = divider;
 
-    /* Tag (имя прибора) — верхняя половина круга. */
+    /* Tag (имя прибора) — верхняя половина круга (ближе к широкой хорде). */
     lv_obj_t *tag = lv_label_create(root);
     lv_label_set_text(tag, cfg->tag ? cfg->tag : "");
     lv_obj_set_style_text_color(tag, ui_token_text_secondary(), 0);
     lv_obj_set_style_text_font(tag, UI_FONT_XS, 0);
-    lv_obj_align(tag, LV_ALIGN_TOP_MID, 0, 6);
+    lv_obj_align(tag, LV_ALIGN_CENTER, 0, -9);
     ctx->tag_label = tag;
 
-    /* Value (текущее значение) — нижняя половина круга. */
+    /* Value (текущее значение) — нижняя половина круга (UI_FONT_XS вмещает 4-5 цифр без обрезки). */
     lv_obj_t *val = lv_label_create(root);
-    lv_label_set_text(val, cfg->value ? cfg->value : "—");
+    lv_label_set_text(val, cfg->value ? cfg->value : "--");
     lv_obj_set_style_text_color(val, ui_token_text_primary(), 0);
-    lv_obj_set_style_text_font(val, UI_FONT_SM, 0);
-    lv_obj_align(val, LV_ALIGN_BOTTOM_MID, 0, -4);
+    lv_obj_set_style_text_font(val, UI_FONT_XS, 0);
+    lv_obj_align(val, LV_ALIGN_CENTER, 0, 9);
     ctx->value_label = val;
 
     /* Запомнить tag для click handler. cfg->tag должен жить дольше виджета

@@ -68,6 +68,10 @@ typedef struct {
     lv_obj_t *pump_pre;
     lv_obj_t *pump_st1;
     lv_obj_t *pump_st2;
+    /* Pipes per pump stage (анимация потока включается только при работе ступени) */
+    lv_obj_t *pipes_pre[3];
+    lv_obj_t *pipes_st1[5];
+    lv_obj_t *pipes_st2[6];
     /* Sensors (3 кондуктометра -100Т: σ1 FEED, σ2 PERM1, σ3 PERM2) */
     lv_obj_t *s_p1, *s_p2, *s_p3, *s_p4;
     lv_obj_t *s_q1, *s_q2, *s_q3, *s_q4;
@@ -97,7 +101,7 @@ static void widgets_free_cb(lv_event_t *e)
 static void fmt_value(char *buf, size_t bufsz, float v, int decimals)
 {
     if (isnan(v)) {
-        snprintf(buf, bufsz, "—");
+        snprintf(buf, bufsz, "--");
     } else {
         snprintf(buf, bufsz, "%.*f", decimals, v);
     }
@@ -181,7 +185,7 @@ static lv_obj_t *create_kpi_row(lv_obj_t *parent, const char *label,
     /* Значение + unit как inline-сцепка (но реально один label '%v %u' */
     lv_obj_t *v = lv_label_create(row);
     char buf[24];
-    snprintf(buf, sizeof(buf), "— %s", unit ? unit : "");
+    snprintf(buf, sizeof(buf), "-- %s", unit ? unit : "");
     lv_label_set_text(v, buf);
     lv_obj_set_style_text_color(v, ui_token_text_primary(), 0);
     lv_obj_set_style_text_font(v, UI_FONT_MD, 0);
@@ -195,7 +199,7 @@ static void update_kpi_value(lv_obj_t *val_label, float v, int decimals,
     if (!val_label) return;
     char buf[24];
     if (isnan(v)) {
-        snprintf(buf, sizeof(buf), "— %s", unit ? unit : "");
+        snprintf(buf, sizeof(buf), "-- %s", unit ? unit : "");
     } else {
         snprintf(buf, sizeof(buf), "%.*f %s", decimals, v, unit ? unit : "");
     }
@@ -268,10 +272,10 @@ static void create_right_panel(lv_obj_t *parent, mnemonic_widgets_t *w)
 
     w->kpi_p3     = create_kpi_row(kpi_card, "P3 (1-я ст.)",      "bar");
     w->kpi_p4     = create_kpi_row(kpi_card, "P4 (2-я ст.)",      "bar");
-    w->kpi_sigma3 = create_kpi_row(kpi_card, "\xCF\x83" "3 пермеат", "uS/cm");
+    w->kpi_sigma3 = create_kpi_row(kpi_card, "S3 пермеат",        "uS/cm");
     w->kpi_q3     = create_kpi_row(kpi_card, "Q3 пермеат",        "m3/h");
     w->kpi_temp   = create_kpi_row(kpi_card, "Температура",       "°C");
-    w->kpi_sigma1 = create_kpi_row(kpi_card, "\xCF\x83" "1 питание",  "uS/cm");
+    w->kpi_sigma1 = create_kpi_row(kpi_card, "S1 питание",        "uS/cm");
 
     /* ─── Control card ────────────────────────────────────────────── */
     lv_obj_t *ctrl_card = lv_obj_create(col);
@@ -405,32 +409,32 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
 
     /* ═══ ТРУБОПРОВОДЫ ═══════════════════════════════════════════════ */
 
-    /* ROW 1 (svg y=210) — поток слева направо, активный */
-    ui_pipe_segment(canvas, SX(100), SY(210), SX(152), SY(210), UI_PIPE_ACTIVE);
-    ui_pipe_segment(canvas, SX(204), SY(210), SX(310), SY(210), UI_PIPE_ACTIVE);
-    ui_pipe_segment(canvas, SX(350), SY(210), SX(452), SY(210), UI_PIPE_ACTIVE);
-    ui_pipe_segment(canvas, SX(504), SY(210), SX(590), SY(210), UI_PIPE_ACTIVE);
+    /* ROW 1 (svg y=210) — подача (RO1) и 1-я ступень (RO2) */
+    w->pipes_pre[0] = ui_pipe_segment(canvas, SX(100), SY(210), SX(152), SY(210), UI_PIPE_ACTIVE);
+    w->pipes_pre[1] = ui_pipe_segment(canvas, SX(204), SY(210), SX(310), SY(210), UI_PIPE_ACTIVE);
+    w->pipes_pre[2] = ui_pipe_segment(canvas, SX(350), SY(210), SX(452), SY(210), UI_PIPE_ACTIVE);
+    w->pipes_st1[0] = ui_pipe_segment(canvas, SX(504), SY(210), SX(590), SY(210), UI_PIPE_ACTIVE);
 
     /* Дренаж мембраны 1 — серая (вентиль закрыт) */
     ui_pipe_segment(canvas, SX(710), SY(210), SX(790), SY(210), UI_PIPE_INACTIVE);
 
     /* СВЯЗЬ ROW 1 → ROW 2: пермеат от мембр.1 вниз к промеж. */
-    ui_pipe_segment(canvas, SX(650), SY(240), SX(650), SY(320), UI_PIPE_ACTIVE);
+    w->pipes_st1[1] = ui_pipe_segment(canvas, SX(650), SY(240), SX(650), SY(320), UI_PIPE_ACTIVE);
 
-    /* ROW 2 (svg y=350) — поток справа налево */
-    ui_pipe_segment(canvas, SX(570), SY(350), SX(486), SY(350), UI_PIPE_ACTIVE);
-    ui_pipe_segment(canvas, SX(434), SY(350), SX(340), SY(350), UI_PIPE_ACTIVE);
-    ui_pipe_segment(canvas, SX(220), SY(350), SX(140), SY(350), UI_PIPE_ACTIVE);
+    /* ROW 2 (svg y=350) — поток 2-й ступени (RO3) справа налево */
+    w->pipes_st2[0] = ui_pipe_segment(canvas, SX(570), SY(350), SX(486), SY(350), UI_PIPE_ACTIVE);
+    w->pipes_st2[1] = ui_pipe_segment(canvas, SX(434), SY(350), SX(340), SY(350), UI_PIPE_ACTIVE);
+    w->pipes_st2[2] = ui_pipe_segment(canvas, SX(220), SY(350), SX(140), SY(350), UI_PIPE_ACTIVE);
 
-    /* РЕЦИКЛ 1 */
-    ui_pipe_segment(canvas, SX(650), SY(180), SX(650), SY(100), UI_PIPE_RECYCLE);
-    ui_pipe_segment(canvas, SX(650), SY(100), SX(420), SY(100), UI_PIPE_RECYCLE);
-    ui_pipe_segment(canvas, SX(420), SY(100), SX(420), SY(210), UI_PIPE_RECYCLE);
+    /* РЕЦИКЛ 1 (работает вместе с 1-й ступенью RO2) */
+    w->pipes_st1[2] = ui_pipe_segment(canvas, SX(650), SY(180), SX(650), SY(100), UI_PIPE_RECYCLE);
+    w->pipes_st1[3] = ui_pipe_segment(canvas, SX(650), SY(100), SX(420), SY(100), UI_PIPE_RECYCLE);
+    w->pipes_st1[4] = ui_pipe_segment(canvas, SX(420), SY(100), SX(420), SY(210), UI_PIPE_RECYCLE);
 
-    /* РЕЦИКЛ 2 */
-    ui_pipe_segment(canvas, SX(280), SY(380), SX(280), SY(455), UI_PIPE_RECYCLE);
-    ui_pipe_segment(canvas, SX(280), SY(455), SX(550), SY(455), UI_PIPE_RECYCLE);
-    ui_pipe_segment(canvas, SX(550), SY(455), SX(550), SY(350), UI_PIPE_RECYCLE);
+    /* РЕЦИКЛ 2 (работает вместе со 2-й ступенью RO3) */
+    w->pipes_st2[3] = ui_pipe_segment(canvas, SX(280), SY(380), SX(280), SY(455), UI_PIPE_RECYCLE);
+    w->pipes_st2[4] = ui_pipe_segment(canvas, SX(280), SY(455), SX(550), SY(455), UI_PIPE_RECYCLE);
+    w->pipes_st2[5] = ui_pipe_segment(canvas, SX(550), SY(455), SX(550), SY(350), UI_PIPE_RECYCLE);
 
     /* ДОЗАТОР → впрыск ПОСЛЕ фильтра */
     ui_pipe_segment(canvas, SX(216), SY(285), SX(435), SY(285), UI_PIPE_INACTIVE);
@@ -445,8 +449,8 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
 
     ui_tank_config_t feed_cfg = {
         .geom = {
-            .x = SX(20), .y = SY(180),
-            .w = SX(100) - SX(20), .h = SY(260) - SY(180),
+            .x = SX(4), .y = SY(180),
+            .w = SX(100) - SX(4), .h = SY(260) - SY(180),
             .fill_pct = 62, .name = "Исходная",
         },
         .switch_count = 1,
@@ -472,8 +476,8 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
 
     ui_tank_config_t prod_cfg = {
         .geom = {
-            .x = SX(60), .y = SY(320),
-            .w = SX(140) - SX(60), .h = SY(400) - SY(320),
+            .x = SX(44), .y = SY(320),
+            .w = SX(140) - SX(44), .h = SY(400) - SY(320),
             .fill_pct = 62, .name = "Чистая",
         },
         .switch_count = 1,
@@ -494,8 +498,8 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     /* Дозатор реагента RO5 — кликабельный блок (открывает модал AUTO / MANUAL RO5) */
     {
         lv_obj_t *doser = lv_obj_create(canvas);
-        lv_obj_set_size(doser, SX(216) - SX(140), SY(305) - SY(265));
-        lv_obj_set_pos(doser, SX(140), SY(265));
+        lv_obj_set_size(doser, SX(216) - SX(130), SY(305) - SY(265));
+        lv_obj_set_pos(doser, SX(130), SY(265));
         lv_obj_set_style_radius(doser, UI_RADIUS_MD, 0);
         lv_obj_set_style_bg_color(doser, ui_token_bg_mute(), 0);
         lv_obj_set_style_bg_opa(doser, LV_OPA_COVER, 0);
@@ -523,21 +527,21 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
 
     pump_cfg = (ui_pump_config_t){
         .cx = SX(178), .cy = SY(210),
-        .label = "Преднагн.", .state = UI_PUMP_RUNNING,
+        .label = "Преднагн.", .state = UI_PUMP_OFF,
     };
     w->pump_pre = ui_pump_create(canvas, &pump_cfg);
     attach_equipment_click(w->pump_pre, "pump-pre");
 
     pump_cfg = (ui_pump_config_t){
         .cx = SX(478), .cy = SY(210),
-        .label = "1-я ст.", .state = UI_PUMP_RUNNING,
+        .label = "1-я ст.", .state = UI_PUMP_OFF,
     };
     w->pump_st1 = ui_pump_create(canvas, &pump_cfg);
     attach_equipment_click(w->pump_st1, "pump-st1");
 
     pump_cfg = (ui_pump_config_t){
         .cx = SX(460), .cy = SY(350),
-        .label = "2-я ст.", .state = UI_PUMP_RUNNING,
+        .label = "2-я ст.", .state = UI_PUMP_OFF,
     };
     w->pump_st2 = ui_pump_create(canvas, &pump_cfg);
     attach_equipment_click(w->pump_st2, "pump-st2");
@@ -546,14 +550,14 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     ui_membrane_config_t m1 = {
         .x = SX(590), .y = SY(180),
         .w = SX(710) - SX(590), .h = SY(240) - SY(180),
-        .label = "Мембрана 1ст.",
+        .label = "Мембрана 1 ст.",
     };
     attach_equipment_click(ui_membrane_create(canvas, &m1), "membrane-1");
 
     ui_membrane_config_t m2 = {
         .x = SX(220), .y = SY(320),
         .w = SX(340) - SX(220), .h = SY(380) - SY(320),
-        .label = "Мембрана 2ст.",
+        .label = "Мембрана 2 ст.",
     };
     attach_equipment_click(ui_membrane_create(canvas, &m2), "membrane-2");
 
@@ -601,20 +605,20 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     };
     w->s_q2 = ui_sensor_create(canvas, &sc);
 
-    /* σ1 (126, 135) — исходная питательная вода (СЛ21-201-100Т, канал 1) */
+    /* S1 (126, 135) — исходная питательная вода (СЛ21-201-100Т, канал 1) */
     sc = (ui_sensor_config_t){
         .tap_x = SX(126), .tap_y = SY(210),
         .circle_x = SX(126), .circle_y = SY(135),
-        .tag = "\xCF\x83" "1",   /* "σ1" */
+        .tag = "S1",
         .value = "450", .state = UI_SENSOR_OK,
     };
     w->s_sigma1 = ui_sensor_create(canvas, &sc);
 
-    /* σ2 (735, 280) — пермеат мембр.1 (СЛ21-201-100Т, канал 2) */
+    /* S2 (735, 280) — пермеат мембр.1 (СЛ21-201-100Т, канал 2) */
     sc = (ui_sensor_config_t){
         .tap_x = SX(650), .tap_y = SY(280),
         .circle_x = SX(735), .circle_y = SY(280),
-        .tag = "\xCF\x83" "2",   /* "σ2" */
+        .tag = "S2",
         .value = "12.3", .state = UI_SENSOR_OK,
     };
     w->s_sigma2 = ui_sensor_create(canvas, &sc);
@@ -627,11 +631,11 @@ lv_obj_t *scr_mnemonic_create(lv_obj_t *parent)
     };
     w->s_p4 = ui_sensor_create(canvas, &sc);
 
-    /* σ3 (155, 425) — товарный пермеат */
+    /* S3 (155, 425) — товарный пермеат */
     sc = (ui_sensor_config_t){
         .tap_x = SX(155), .tap_y = SY(350),
         .circle_x = SX(155), .circle_y = SY(425),
-        .tag = "\xCF\x83" "3",   /* "σ3" */
+        .tag = "S3",
         .value = "1.2", .state = UI_SENSOR_OK,
     };
     w->s_sigma3 = ui_sensor_create(canvas, &sc);
@@ -799,6 +803,13 @@ void scr_mnemonic_update(lv_obj_t *container, const plant_data_t *data, uint32_t
         if (w->pump_st2) {
             ui_pump_set_state(w->pump_st2, pump_state_from_io(data, DO_PUMP3, DI_PUMP3_CONF));
         }
+
+        bool flow_pre = (data->state != PLANT_STATE_FAULT) && ((data->do_bits & DO_PUMP1) != 0);
+        bool flow_st1 = (data->state != PLANT_STATE_FAULT) && ((data->do_bits & DO_PUMP2) != 0);
+        bool flow_st2 = (data->state != PLANT_STATE_FAULT) && ((data->do_bits & DO_PUMP3) != 0);
+        for (size_t i = 0; i < 3; i++) ui_pipe_set_flowing(w->pipes_pre[i], flow_pre);
+        for (size_t i = 0; i < 5; i++) ui_pipe_set_flowing(w->pipes_st1[i], flow_st1);
+        for (size_t i = 0; i < 6; i++) ui_pipe_set_flowing(w->pipes_st2[i], flow_st2);
     }
 
     if (dirty & (DIRTY_IO | DIRTY_DOSER | DIRTY_STATE)) {

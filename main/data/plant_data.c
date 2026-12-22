@@ -407,12 +407,16 @@ void plant_data_set_mqtt_status(bool connected)
         ESP_LOGW(TAG, "plant_data lock timeout in set_mqtt_status");
         return;
     }
+    bool changed = (s_data.mqtt_connected != connected);
     s_data.mqtt_connected = connected;
-    if (!connected) {
+    if (!connected && s_data.controller_online) {
         s_data.controller_online = false;
         s_data.dirty_flags |= DIRTY_CONTROLLER;
+        changed = true;
     }
-    s_data.dirty_flags |= DIRTY_STATE;
+    if (changed) {
+        s_data.dirty_flags |= DIRTY_STATE;
+    }
     xSemaphoreGive(s_mutex);
 }
 

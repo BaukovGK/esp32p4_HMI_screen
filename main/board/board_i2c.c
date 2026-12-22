@@ -69,13 +69,9 @@ esp_err_t board_i2c_init(void)
         .clk_source = I2C_CLK_SRC_DEFAULT,
         .glitch_ignore_cnt = 7,
         .flags = {
-            /* Внутренние pullup'ы отключены: на 400 кГц с 3 устройствами и
-             * ёмкостью шины внутренние ~45 кОм НЕ обеспечивают спец-совместимый
-             * tR (≤300 нс). Полагаемся на внешние pullup'ы 4.7-10 кОм на плате
-             * Waveshare ESP32-P4-NANO. Если на новой ревизии платы внешних
-             * pullup'ов нет — может потребоваться вернуть internal_pullup=true
-             * с пониженной частотой (100 кГц), либо добавить внешние резисторы. */
-            .enable_internal_pullup = false,
+            /* Включаем внутренние pull-up в дополнение к внешним R48/R50 (2.2 кОм)
+             * на плате Waveshare ESP32-P4-NANO (как в официальном драйвере Waveshare). */
+            .enable_internal_pullup = true,
         },
     };
     i2c_master_bus_handle_t tmp_bus = NULL;
@@ -86,8 +82,24 @@ esp_err_t board_i2c_init(void)
         portEXIT_CRITICAL(&s_i2c_bus_mux);
         ESP_LOGI(TAG, "I2C bus initialized (SDA=%d, SCL=%d)",
                  BOARD_TOUCH_I2C_SDA, BOARD_TOUCH_I2C_SCL);
+
+        esp_err_t p_codec = i2c_master_probe(s_i2c_bus, 0x18, 50);
+        esp_err_t p_disp  = i2c_master_probe(s_i2c_bus, 0x45, 50);
+        esp_err_t p_gt5d  = i2c_master_probe(s_i2c_bus, 0x5D, 50);
+        esp_err_t p_gt14  = i2c_master_probe(s_i2c_bus, 0x14, 50);
+        ESP_LOGI(TAG, "I2C quick probe: ES8311(0x18)=%s, DSI_MCU(0x45)=%s, GT911(0x5D)=%s, GT911(0x14)=%s",
+                 p_codec == ESP_OK ? "ACK" : "NACK",
+                 p_disp  == ESP_OK ? "ACK" : "NACK",
+                 p_gt5d  == ESP_OK ? "ACK" : "NACK",
+                 p_gt14  == ESP_OK ? "ACK" : "NACK");
+
 #ifdef CONFIG_BOARD_I2C_SCAN_ON_BOOT
         board_i2c_scan();
+#else
+        if (p_disp != ESP_OK) {
+            ESP_LOGW(TAG, "DSI MCU 0x45 did not ACK on quick probe — running full I2C bus scan:");
+            board_i2c_scan();
+        }
 #endif
     }
     return ret;

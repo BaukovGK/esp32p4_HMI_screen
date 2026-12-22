@@ -69,14 +69,11 @@ typedef int gpio_num_t;
 
 /* ---- Буфер отрисовки LVGL ----
  *
- * При sw_rotate (поворот 270° → ландшафт 1280x800) буфер интерпретируется в
- * native-portrait геометрии (800 px × N строк), а LVGL выполняет несколько
- * partial redraws на full-screen операцию. Размер выбран как baseline:
- * 800×80 ≈ 64K px ≈ 128 KB на буфер; double-buffer ≈ 256 KB в PSRAM.
- * При жалобах на медленную перерисовку (или tearing/scrolling в ландшафте)
- * — увеличить BOARD_LCD_DRAW_BUFF_LINES до 120 или 160 (ограничение — память PSRAM).
- * Менять без профилирования на железе не следует. */
-#define BOARD_LCD_DRAW_BUFF_LINES   80      // Количество строк в буфере отрисовки
+ * Одиночный draw-буфер во внутренней DMA SRAM ESP32-P4 (800×80×2 = 128 КБ = 16 полос
+ * по 1280×50 на полный кадр и всего 4 полосы на модальное окно).
+ * Программный поворот 270° выполняется напрямую из SRAM в кадровый буфер DPI
+ * в один проход (IRAM fast_dsi_270_flush_cb) с однократным esp_cache_msync на кадр. */
+#define BOARD_LCD_DRAW_BUFF_LINES   80      // Количество строк в буфере отрисовки (single 128 KB internal SRAM)
 #define BOARD_LCD_DRAW_BUFF_SIZE    (BOARD_LCD_H_RES * BOARD_LCD_DRAW_BUFF_LINES) // Размер буфера в пикселях (800 * 80 = 64000)
 
 /* Sanity-check: буфер должен покрывать как минимум одну полную строку дисплея,

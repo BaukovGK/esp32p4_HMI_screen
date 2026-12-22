@@ -22,7 +22,7 @@
 #include <string.h>
 
 static const char *TAG = "eth";
-static char s_ip_str[20] = "—";
+static char s_ip_str[20] = "--";
 
 /** Бит события FreeRTOS: IP-адрес получен по DHCP */
 #define ETH_GOT_IP_BIT BIT0
@@ -51,7 +51,7 @@ static void eth_event_handler(void *arg, esp_event_base_t event_base,
             break;
         case ETHERNET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "Ethernet link down");
-            snprintf(s_ip_str, sizeof(s_ip_str), "—");
+            snprintf(s_ip_str, sizeof(s_ip_str), "--");
             /* MQTT status update moved to mqtt_app.c (MQTT_EVENT_DISCONNECTED handler)
                to maintain HAL independence from services layer */
             break;
@@ -74,7 +74,7 @@ static void eth_event_handler(void *arg, esp_event_base_t event_base,
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_ETH_LOST_IP) {
         ESP_LOGW(TAG, "Lost IP address");
-        snprintf(s_ip_str, sizeof(s_ip_str), "—");
+        snprintf(s_ip_str, sizeof(s_ip_str), "--");
         /* MQTT status update moved to mqtt_app.c (MQTT_EVENT_DISCONNECTED handler)
            to maintain HAL independence from services layer */
         // Сбросить бит ETH_GOT_IP_BIT при потере IP, чтобы eth_wait_for_ip()

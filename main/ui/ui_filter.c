@@ -21,8 +21,8 @@ lv_obj_t *ui_filter_create(lv_obj_t *parent, int cx, int cy, const char *subtitl
 {
     if (!parent) return NULL;
 
-    /* root container — bbox ромба (40×40) + место под subtitle (~16 px). */
-    int root_w = DIAMOND_DIAGONAL + 8;
+    /* root container — достаточно широкий под подпись "Фильтр" (76×64). */
+    int root_w = 76;
     int root_h = DIAMOND_DIAGONAL + 24;
     lv_obj_t *root = lv_obj_create(parent);
     lv_obj_set_size(root, root_w, root_h);
@@ -32,6 +32,7 @@ lv_obj_t *ui_filter_create(lv_obj_t *parent, int cx, int cy, const char *subtitl
     lv_obj_set_style_border_width(root, 0, 0);
     lv_obj_set_style_pad_all(root, 0, 0);
     lv_obj_remove_flag(root, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_OVERFLOW_VISIBLE);
 
     /* Ромб: повёрнутый на 45° rect. Pivot в его центре. */
     lv_obj_t *diamond = lv_obj_create(root);

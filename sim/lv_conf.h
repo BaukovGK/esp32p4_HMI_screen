@@ -57,7 +57,9 @@
  * FONTS
  * ════════════════════════════════════════════════════════════════════ */
 
-#define LV_FONT_MONTSERRAT_14    1   /* default font */
+#define LV_FONT_MONTSERRAT_14    1   /* default font + LV_SYMBOL fallback */
+#define LV_FONT_MONTSERRAT_16    1   /* LV_SYMBOL fallback for 16-18px */
+#define LV_FONT_MONTSERRAT_20    1   /* LV_SYMBOL fallback for 20-36px */
 
 /* Все остальные используем кастомные из main/fonts/Montserrat_*_4.c.
  * Они подключаются в C-коде через ui_fonts.h. */

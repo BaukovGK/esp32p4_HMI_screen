@@ -44,12 +44,12 @@ typedef struct {
     uint32_t        total_bytes;
     bool            pending_verify;
     bool            rollback_available;
-    char            running_version[32];
-    char            target_version[32];
-    char            running_partition[16];
-    char            next_partition[16];
-    char            build_date[36];
-    char            last_error[96];
+    char            running_version[36];
+    char            target_version[36];
+    char            running_partition[20];
+    char            next_partition[20];
+    char            build_date[40];
+    char            last_error[128];
 } hmi_ota_status_t;
 
 typedef void (*hmi_ota_notify_cb_t)(const hmi_ota_status_t *status);

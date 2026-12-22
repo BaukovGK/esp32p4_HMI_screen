@@ -193,9 +193,12 @@ void app_main(void)
     }
 
     /* 13. Логирование baseline памяти после инициализации */
-    ESP_LOGI(TAG, "Initialization complete: free heap = %lu, min heap = %lu, free PSRAM = %lu",
+    ESP_LOGI(TAG, "Initialization complete: free heap = %lu, min heap = %lu, "
+                  "free internal = %lu (min %lu), free PSRAM = %lu",
              (unsigned long)esp_get_free_heap_size(),
              (unsigned long)esp_get_minimum_free_heap_size(),
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+             (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
              (unsigned long)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
 }
 #endif /* !LVGL_LIVE_PREVIEW */

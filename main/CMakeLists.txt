@@ -66,6 +66,7 @@ idf_component_register(
     INCLUDE_DIRS ${MAIN_INCLUDES}
     REQUIRES
         esp_lcd
+        esp_mm
         esp_lcd_jd9365_10_1
         esp_lcd_touch_gt911
         esp_lvgl_port

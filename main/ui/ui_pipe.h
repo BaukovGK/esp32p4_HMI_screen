@@ -43,6 +43,13 @@ lv_obj_t *ui_pipe_segment(lv_obj_t *parent,
                           ui_pipe_kind_t kind);
 
 /**
+ * Включить или остановить анимацию потока в сегменте трубопровода.
+ * В остановленном состоянии (flowing=false) сегмент рисуется как лёгкий
+ * статический прямоугольник без ARGB8888 тайлов и фоновых таймеров анимации.
+ */
+void ui_pipe_set_flowing(lv_obj_t *pipe, bool flowing);
+
+/**
  * Узел разветвления трубопровода — small filled circle на трубе.
  * Используется там, где recycle-pipe или dispenser-pipe врезается в
  * pipe-active. Стандарт ISA-5.1 P&ID: filled circle = junction.

@@ -112,7 +112,7 @@ static lv_obj_t *make_kv_row(lv_obj_t *parent, const char *key,
     lv_obj_set_style_text_font(k, UI_FONT_SM, 0);
 
     lv_obj_t *v = lv_label_create(row);
-    lv_label_set_text(v, initial ? initial : "—");
+    lv_label_set_text(v, initial ? initial : "--");
     lv_obj_set_style_text_color(v, ui_token_text_primary(), 0);
     lv_obj_set_style_text_font(v, UI_FONT_SM, 0);
     return v;
@@ -169,7 +169,7 @@ static void add_alarm_row(lv_obj_t *list, const alarm_entry_t *a)
 
     /* Category + code. */
     char mbuf[80];
-    snprintf(mbuf, sizeof(mbuf), "%s — %s", cat_badge_text(a->cat), lang_alarm_text(a->code));
+    snprintf(mbuf, sizeof(mbuf), "%s - %s", cat_badge_text(a->cat), lang_alarm_text(a->code));
     lv_obj_t *msg = lv_label_create(row);
     lv_label_set_text(msg, mbuf);
     lv_obj_set_style_text_color(msg, ui_token_text_primary(), 0);
@@ -201,8 +201,8 @@ static const struct {
 } MB_DEVICES[MB_DEVICE_COUNT] = {
     {  1, "Waveshare AI 8CH"  },
     {  2, "УРЖ2КМ (расход)"   },
-    { 10, "СЛ21-201 (σ1,σ2)"  },
-    { 11, "СЛ21-101 (σ3)"     },
+    { 10, "СЛ21-201 (S1,S2)"  },
+    { 11, "СЛ21-101 (S3)"     },
     { 20, "KWS-306L (3ф сеть)" },
 };
 
@@ -296,6 +296,23 @@ static void on_ota_plc_click(lv_event_t *e)
     lv_obj_set_style_bg_color(w->btn_ota_plc, ui_token_accent(), 0);
 }
 
+static void set_ota_btn_enabled(lv_obj_t *btn, lv_obj_t *lbl, bool enabled)
+{
+    if (!btn) return;
+    if (enabled) {
+        lv_obj_remove_state(btn, LV_STATE_DISABLED);
+    } else {
+        lv_obj_add_state(btn, LV_STATE_DISABLED);
+    }
+    lv_obj_set_style_bg_color(btn, enabled ? ui_token_accent() : ui_token_bg_mute(), 0);
+    lv_obj_set_style_border_width(btn, enabled ? 0 : 1, 0);
+    lv_obj_set_style_border_color(btn, ui_token_border(), 0);
+    if (lbl) {
+        lv_obj_set_style_text_color(lbl,
+            enabled ? lv_color_white() : ui_token_text_secondary(), 0);
+    }
+}
+
 static lv_obj_t *make_ota_btn(lv_obj_t *parent, const char *caption,
                               lv_event_cb_t cb, debug_widgets_t *w,
                               lv_obj_t **out_lbl)
@@ -304,13 +321,17 @@ static lv_obj_t *make_ota_btn(lv_obj_t *parent, const char *caption,
     lv_obj_set_size(btn, 138, 36);
     lv_obj_set_style_bg_color(btn, ui_token_accent(), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(btn, LV_OPA_COVER, LV_STATE_DISABLED);
+    lv_obj_set_style_color_filter_opa(btn, LV_OPA_TRANSP, LV_STATE_DISABLED);
+    lv_obj_set_style_border_width(btn, 0, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_set_style_radius(btn, UI_RADIUS_SM, 0);
     lv_obj_set_style_pad_hor(btn, UI_GAP_SM, 0);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, w);
 
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, caption);
-    lv_obj_set_style_text_color(lbl, ui_token_text_inverse(), 0);
+    lv_obj_set_style_text_color(lbl, lv_color_white(), 0);
     lv_obj_set_style_text_font(lbl, UI_FONT_XS, 0);
     lv_obj_center(lbl);
     if (out_lbl) *out_lbl = lbl;
@@ -380,7 +401,8 @@ lv_obj_t *scr_diagnostics_create(lv_obj_t *parent)
     lv_obj_remove_flag(ota_row, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *ota_info_col = lv_obj_create(ota_row);
-    lv_obj_set_size(ota_info_col, LEFT_W - 320, LV_SIZE_CONTENT);
+    lv_obj_set_size(ota_info_col, 0, LV_SIZE_CONTENT);
+    lv_obj_set_flex_grow(ota_info_col, 1);
     lv_obj_set_style_bg_opa(ota_info_col, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(ota_info_col, 0, 0);
     lv_obj_set_style_pad_all(ota_info_col, 0, 0);
@@ -389,12 +411,16 @@ lv_obj_t *scr_diagnostics_create(lv_obj_t *parent)
     lv_obj_remove_flag(ota_info_col, LV_OBJ_FLAG_SCROLLABLE);
 
     w->lbl_ota_hmi_info = lv_label_create(ota_info_col);
-    lv_label_set_text(w->lbl_ota_hmi_info, "HMI: —");
+    lv_obj_set_width(w->lbl_ota_hmi_info, LV_PCT(100));
+    lv_label_set_long_mode(w->lbl_ota_hmi_info, LV_LABEL_LONG_DOT);
+    lv_label_set_text(w->lbl_ota_hmi_info, "HMI: --");
     lv_obj_set_style_text_color(w->lbl_ota_hmi_info, ui_token_text_primary(), 0);
     lv_obj_set_style_text_font(w->lbl_ota_hmi_info, UI_FONT_XS, 0);
 
     w->lbl_ota_plc_info = lv_label_create(ota_info_col);
-    lv_label_set_text(w->lbl_ota_plc_info, "ПЛК: —");
+    lv_obj_set_width(w->lbl_ota_plc_info, LV_PCT(100));
+    lv_label_set_long_mode(w->lbl_ota_plc_info, LV_LABEL_LONG_DOT);
+    lv_label_set_text(w->lbl_ota_plc_info, "ПЛК: --");
     lv_obj_set_style_text_color(w->lbl_ota_plc_info, ui_token_text_secondary(), 0);
     lv_obj_set_style_text_font(w->lbl_ota_plc_info, UI_FONT_XS, 0);
 
@@ -421,20 +447,20 @@ lv_obj_t *scr_diagnostics_create(lv_obj_t *parent)
     int right_x = PAGE_PAD + LEFT_W + COL_GAP;
     int right_y = PAGE_PAD;
 
-    int diag_h = 216;
+    int diag_h = 232;
     lv_obj_t *diag_card = make_card(root, right_x, right_y, RIGHT_W, diag_h,
                                      "ДИАГНОСТИКА");
     w->lbl_hmi_fw  = make_kv_row(diag_card, "ПО HMI",         "v1.0.0");
     w->lbl_hmi_ip  = make_kv_row(diag_card, "IP экрана",      "ro-hmi.local");
     w->lbl_plc_ip  = make_kv_row(diag_card, "IP ПЛК",         "ro-plant.local");
-    w->lbl_controller_status = make_kv_row(diag_card, lang_str(STR_DIAG_CONTROLLER), "—");
+    w->lbl_controller_status = make_kv_row(diag_card, lang_str(STR_DIAG_CONTROLLER), "--");
     w->lbl_uptime    = make_kv_row(diag_card, "Uptime ПЛК",   "00:00:00");
     w->lbl_heap_free = make_kv_row(diag_card, "Heap свободно", "0 B");
     w->lbl_heap_min  = make_kv_row(diag_card, "Heap мин.",     "0 B");
-    w->lbl_mqtt_status = make_kv_row(diag_card, lang_str(STR_DIAG_MQTT_BROKER), "—");
+    w->lbl_mqtt_status = make_kv_row(diag_card, lang_str(STR_DIAG_MQTT_BROKER), "--");
 
     right_y += diag_h + UI_GAP_MD;
-    int mb_h = 172;
+    int mb_h = 176;
     lv_obj_t *mb_card = make_card(root, right_x, right_y, RIGHT_W, mb_h,
                                    "MODBUS RTU (9600 8N2)");
     for (int i = 0; i < MB_DEVICE_COUNT; i++) {
@@ -450,11 +476,11 @@ lv_obj_t *scr_diagnostics_create(lv_obj_t *parent)
         "L2 (Ub / Ib)",
         "L3 (Uc / Ic)",
         "Мощность P",
-        "Энергия Σ",
+        "Энергия общ.",
         "Сеть / Счётч.",
     };
     for (int i = 0; i < POWER_ROW_COUNT; i++) {
-        w->power_row[i] = make_kv_row(power_card, power_keys[i], "—");
+        w->power_row[i] = make_kv_row(power_card, power_keys[i], "--");
     }
 
     return root;
@@ -507,10 +533,10 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
         eth_get_ip_str(ip_str, sizeof(ip_str));
 
         if (w->lbl_hmi_fw) {
-            char fw_buf[48];
+            char fw_buf[80];
             snprintf(fw_buf, sizeof(fw_buf), "%s (%s)",
-                     hst.running_version[0] ? hst.running_version : "—",
-                     hst.running_partition[0] ? hst.running_partition : "—");
+                     hst.running_version[0] ? hst.running_version : "--",
+                     hst.running_partition[0] ? hst.running_partition : "--");
             lv_label_set_text(w->lbl_hmi_fw, fw_buf);
         }
         if (w->lbl_hmi_ip) {
@@ -521,33 +547,33 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
                               data->plc_ota.ip[0] ? data->plc_ota.ip : "ro-plant.local");
         }
         if (w->lbl_ota_hmi_info) {
-            char hinfo[176];
+            char hinfo[320];
             snprintf(hinfo, sizeof(hinfo),
-                     "HMI (ESP32-P4): %s [%s] | Web: http://ro-hmi.local/ (%s) | OTA: %s (%u%%)%s%s",
-                     hst.running_version[0] ? hst.running_version : "—",
+                     "HMI: %s [%s] | ro-hmi.local (%s) | OTA: %s (%u%%)%s%s",
+                     hst.running_version[0] ? hst.running_version : "--",
                      hst.running_partition[0] ? hst.running_partition : "ota_0",
                      ip_str,
                      ota_hmi_state_str(hst.state),
                      (unsigned)hst.progress_pct,
-                     hst.last_error[0] ? " — " : "",
+                     hst.last_error[0] ? " - " : "",
                      hst.last_error);
             lv_label_set_text(w->lbl_ota_hmi_info, hinfo);
         }
         if (w->lbl_ota_plc_info) {
-            char pinfo[176];
+            char pinfo[320];
             if (data->plc_ota.known) {
                 snprintf(pinfo, sizeof(pinfo),
-                         "ПЛК (ESP32-S3): %s [%s] | ПНЛ: http://ro-plant.local/ | Допуск: %s | OTA: %s (%u%%)%s%s",
-                         data->plc_ota.version[0] ? data->plc_ota.version : "—",
+                         "ПЛК: %s [%s] | ro-plant.local | %s | OTA: %s (%u%%)%s%s",
+                         data->plc_ota.version[0] ? data->plc_ota.version : "--",
                          data->plc_ota.partition[0] ? data->plc_ota.partition : "ota_0",
-                         data->plc_ota.allowed ? "разрешён (IDLE)" : "блокирован",
+                         data->plc_ota.allowed ? "IDLE OK" : "блок.",
                          data->plc_ota.state[0] ? data->plc_ota.state : "idle",
                          (unsigned)data->plc_ota.progress,
-                         data->plc_ota.error[0] ? " — " : "",
+                         data->plc_ota.error[0] ? " - " : "",
                          data->plc_ota.error);
             } else {
                 snprintf(pinfo, sizeof(pinfo),
-                         "ПЛК (ESP32-S3): http://ro-plant.local/ (ожидание ro_plant/status/ota...)");
+                         "ПЛК: ro-plant.local (ожидание ro_plant/status/ota...)");
             }
             lv_label_set_text(w->lbl_ota_plc_info, pinfo);
         }
@@ -569,13 +595,15 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
                          hst.state == HMI_OTA_REBOOTING);
         if (w->btn_ota_hmi) {
             if (hmi_busy) {
-                lv_obj_add_state(w->btn_ota_hmi, LV_STATE_DISABLED);
+                set_ota_btn_enabled(w->btn_ota_hmi, w->lbl_btn_hmi, false);
             } else {
-                lv_obj_remove_state(w->btn_ota_hmi, LV_STATE_DISABLED);
                 if (w->hmi_arm_tick != 0 && (now - w->hmi_arm_tick) > OTA_ARM_MS) {
                     w->hmi_arm_tick = 0;
                     lv_label_set_text(w->lbl_btn_hmi, "Обновить HMI");
-                    lv_obj_set_style_bg_color(w->btn_ota_hmi, ui_token_accent(), 0);
+                }
+                set_ota_btn_enabled(w->btn_ota_hmi, w->lbl_btn_hmi, true);
+                if (w->hmi_arm_tick != 0) {
+                    lv_obj_set_style_bg_color(w->btn_ota_hmi, ui_token_warning(), 0);
                 }
             }
         }
@@ -586,18 +614,16 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
         if (w->btn_ota_plc) {
             if (!plc_allowed) {
                 w->plc_arm_tick = 0;
-                lv_obj_add_state(w->btn_ota_plc, LV_STATE_DISABLED);
                 lv_label_set_text(w->lbl_btn_plc, "ПЛК (нужен IDLE)");
-                lv_obj_set_style_bg_color(w->btn_ota_plc, ui_token_bg_mute(), 0);
+                set_ota_btn_enabled(w->btn_ota_plc, w->lbl_btn_plc, false);
             } else {
-                lv_obj_remove_state(w->btn_ota_plc, LV_STATE_DISABLED);
-                if (w->plc_arm_tick == 0) {
-                    lv_label_set_text(w->lbl_btn_plc, "Обновить ПЛК");
-                    lv_obj_set_style_bg_color(w->btn_ota_plc, ui_token_accent(), 0);
-                } else if ((now - w->plc_arm_tick) > OTA_ARM_MS) {
+                if (w->plc_arm_tick == 0 || (now - w->plc_arm_tick) > OTA_ARM_MS) {
                     w->plc_arm_tick = 0;
                     lv_label_set_text(w->lbl_btn_plc, "Обновить ПЛК");
-                    lv_obj_set_style_bg_color(w->btn_ota_plc, ui_token_accent(), 0);
+                }
+                set_ota_btn_enabled(w->btn_ota_plc, w->lbl_btn_plc, true);
+                if (w->plc_arm_tick != 0) {
+                    lv_obj_set_style_bg_color(w->btn_ota_plc, ui_token_warning(), 0);
                 }
             }
         }
@@ -610,7 +636,7 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
         if (!pm->online) {
             for (int i = 0; i < POWER_ROW_COUNT; i++) {
                 if (!w->power_row[i]) continue;
-                lv_label_set_text(w->power_row[i], (i == 0) ? "Offline" : "—");
+                lv_label_set_text(w->power_row[i], (i == 0) ? "Offline" : "--");
                 lv_obj_set_style_text_color(w->power_row[i],
                     (i == 0) ? ui_token_danger() : ui_token_text_muted(), 0);
             }
@@ -659,7 +685,7 @@ void scr_diagnostics_update(lv_obj_t *container, const plant_data_t *data, uint3
                                     : ui_token_danger()), 0);
         }
         if (w->mb_err[i]) {
-            if (found < 0) snprintf(buf, sizeof(buf), "—");
+            if (found < 0) snprintf(buf, sizeof(buf), "--");
             else           snprintf(buf, sizeof(buf), "%" PRIu32, errs);
             lv_label_set_text(w->mb_err[i], buf);
             lv_obj_set_style_text_color(w->mb_err[i],

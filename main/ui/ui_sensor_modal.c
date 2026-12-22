@@ -122,8 +122,8 @@ static const sensor_meta_t SENSOR_META[] = {
         .location_en = "recycle pipe back to stage-2 pump",
     },
     {
-        /* σ1 — кондуктометр исходной воды (-100Т). */
-        .tag = "S1", .tag_alt = "\xCF\x83" "1",
+        /* S1 — кондуктометр исходной воды (-100Т). */
+        .tag = "S1", .tag_alt = NULL,
         .name_ru = "Проводимость исходной воды",
         .name_en = "Feed water conductivity",
         .unit = "uS/cm", .range_min = 0, .range_max = 2000,
@@ -133,8 +133,8 @@ static const sensor_meta_t SENSOR_META[] = {
         .location_en = "feed water supply line",
     },
     {
-        /* σ2 — кондуктометр пермеата 1-й ст. (-100Т). */
-        .tag = "S2", .tag_alt = "\xCF\x83" "2",
+        /* S2 — кондуктометр пермеата 1-й ст. (-100Т). */
+        .tag = "S2", .tag_alt = NULL,
         .name_ru = "Проводимость пермеата 1-й ст.",
         .name_en = "Stage-1 permeate conductivity",
         .unit = "uS/cm", .range_min = 0, .range_max = 50,
@@ -144,8 +144,8 @@ static const sensor_meta_t SENSOR_META[] = {
         .location_en = "membrane 1 permeate pipe",
     },
     {
-        /* σ3 — кондуктометр товарного пермеата 2-й ст. (-100Т). */
-        .tag = "S3", .tag_alt = "\xCF\x83" "3",
+        /* S3 — кондуктометр товарного пермеата 2-й ст. (-100Т). */
+        .tag = "S3", .tag_alt = NULL,
         .name_ru = "Проводимость товарного пермеата",
         .name_en = "Product permeate conductivity",
         .unit = "uS/cm", .range_min = 0, .range_max = 20,
@@ -244,7 +244,7 @@ void ui_sensor_modal_show(const char *tag, float value)
 
     char value_str[16];
     if (isnan(value)) {
-        snprintf(value_str, sizeof(value_str), "—");
+        snprintf(value_str, sizeof(value_str), "--");
     } else {
         snprintf(value_str, sizeof(value_str), "%.2f", value);
     }

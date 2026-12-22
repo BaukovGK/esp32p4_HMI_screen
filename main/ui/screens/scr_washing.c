@@ -114,7 +114,7 @@ static void map_wash_state(wash_sub_state_t ws, plant_state_t st,
 /* ─── phase track ─────────────────────────────────────────────────── */
 
 static const char *PHASE_NAMES[PHASE_COUNT] = {
-    "Ожидание", "1. Реагент+Нагрев", "2. К мембранам", "3. В отхожую"
+    "Ожидание", "Реагент+нагрев", "К мембранам", "Промывка/слив"
 };
 static const char *PHASE_DURATIONS[PHASE_COUNT] = {
     "", "30 мин", "20 мин", "5 мин"
@@ -179,7 +179,7 @@ static void create_phase_track(lv_obj_t *parent, washing_widgets_t *w,
 
         lv_obj_t *name = lv_label_create(box);
         lv_label_set_text(name, PHASE_NAMES[i]);
-        lv_obj_set_style_text_font(name, UI_FONT_SM, 0);
+        lv_obj_set_style_text_font(name, UI_FONT_XS, 0);
         w->phase_name[i] = name;
 
         if (PHASE_DURATIONS[i][0]) {
@@ -218,7 +218,7 @@ static lv_obj_t *create_info_cell(lv_obj_t *parent, const char *label,
     lv_obj_set_style_text_font(l, UI_FONT_XS, 0);
 
     lv_obj_t *v = lv_label_create(cell);
-    lv_label_set_text(v, "—");
+    lv_label_set_text(v, "--");
     lv_obj_set_style_text_color(v, value_color, 0);
     lv_obj_set_style_text_font(v, UI_FONT_XL, 0);
     if (out_value) *out_value = v;
@@ -360,29 +360,44 @@ static void on_wash_step1_btn(lv_event_t *e)
     }
 }
 
+static void set_action_btn_enabled(lv_obj_t *btn, lv_color_t active_bg, bool enabled)
+{
+    if (!btn) return;
+    if (enabled) {
+        lv_obj_remove_state(btn, LV_STATE_DISABLED);
+    } else {
+        lv_obj_add_state(btn, LV_STATE_DISABLED);
+    }
+    lv_obj_set_style_bg_color(btn, enabled ? active_bg : ui_token_bg_mute(), 0);
+    lv_obj_set_style_border_width(btn, enabled ? 0 : 1, 0);
+    lv_obj_set_style_border_color(btn, ui_token_border(), 0);
+    lv_obj_t *lbl = lv_obj_get_child(btn, 0);
+    if (lbl) {
+        lv_obj_set_style_text_color(lbl,
+            enabled ? lv_color_white() : ui_token_text_secondary(), 0);
+    }
+}
+
 static lv_obj_t *create_action_btn(lv_obj_t *parent, const char *text,
                                     lv_color_t bg, bool disabled,
                                     lv_event_cb_t cb, lv_obj_t **out_lbl)
 {
     lv_obj_t *btn = lv_button_create(parent);
-    lv_obj_set_size(btn, LV_PCT(100), 40);
+    lv_obj_set_size(btn, LV_PCT(100), 38);
     lv_obj_set_style_radius(btn, UI_RADIUS_MD, 0);
-    lv_obj_set_style_bg_color(btn, bg, 0);
-    lv_obj_set_style_bg_color(btn, ui_token_bg_mute(), LV_STATE_DISABLED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
+    lv_obj_set_style_opa(btn, LV_OPA_COVER, LV_STATE_DISABLED);
+    lv_obj_set_style_color_filter_opa(btn, LV_OPA_TRANSP, LV_STATE_DISABLED);
     lv_obj_set_style_shadow_width(btn, 0, 0);
-    lv_obj_set_style_border_width(btn, 0, 0);
-    if (disabled) {
-        lv_obj_add_state(btn, LV_STATE_DISABLED);
-    }
     if (cb) lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *lbl = lv_label_create(btn);
     lv_label_set_text(lbl, text);
-    lv_obj_set_style_text_color(lbl, ui_token_text_inverse(), 0);
     lv_obj_set_style_text_font(lbl, UI_FONT_SM, 0);
     lv_obj_center(lbl);
     if (out_lbl) *out_lbl = lbl;
 
+    set_action_btn_enabled(btn, bg, !disabled);
     return btn;
 }
 
@@ -461,7 +476,7 @@ lv_obj_t *scr_washing_create(lv_obj_t *parent)
     int card_pad = UI_GAP_MD;
 
     /* Card 1: Состояние оборудования. */
-    int card1_h = 200;
+    int card1_h = 186;
     lv_obj_t *card1 = lv_obj_create(root);
     lv_obj_set_pos(card1, right_x, right_y_cursor);
     lv_obj_set_size(card1, RIGHT_W, card1_h);
@@ -490,7 +505,7 @@ lv_obj_t *scr_washing_create(lv_obj_t *parent)
     w->eq_pump_st2_badge = create_status_row(card1, "Насос 2-й ст. (RO3)", false);
 
     /* Card 2: Действия. */
-    int card2_h = 220;
+    int card2_h = 236;
     lv_obj_t *card2 = lv_obj_create(root);
     lv_obj_set_pos(card2, right_x, right_y_cursor);
     lv_obj_set_size(card2, RIGHT_W, card2_h);
@@ -551,7 +566,7 @@ lv_obj_t *scr_washing_create(lv_obj_t *parent)
         lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
         lv_obj_set_width(hint, LV_PCT(100));
         lv_label_set_text(hint,
-            "Подготовьте контур химмойки и нажмите «Начать химмойку».");
+            "Подготовьте контур химмойки и нажмите \"Начать химмойку\".");
         lv_obj_set_style_text_color(hint, ui_token_text_secondary(), 0);
         lv_obj_set_style_text_font(hint, UI_FONT_SM, 0);
         w->hint_lbl = hint;
@@ -580,7 +595,7 @@ void scr_washing_update(lv_obj_t *container, const plant_data_t *data, uint32_t 
     char buf[16];
     if (w->info_temp_cur) {
         float t = data->temperature.value;
-        if (isnan(t)) snprintf(buf, sizeof(buf), "—");
+        if (isnan(t)) snprintf(buf, sizeof(buf), "--");
         else          snprintf(buf, sizeof(buf), "%.1f°", t);
         lv_label_set_text(w->info_temp_cur, buf);
     }
@@ -631,47 +646,44 @@ void scr_washing_update(lv_obj_t *container, const plant_data_t *data, uint32_t 
             lv_label_set_text(w->lbl_btn_heat,
                 in_wait_heat ? "Запустить реагент + нагрев" : "Режим химмойки");
         }
-        if (in_wait_heat || can_enter) lv_obj_remove_state(w->btn_heat, LV_STATE_DISABLED);
-        else                           lv_obj_add_state(w->btn_heat, LV_STATE_DISABLED);
+        set_action_btn_enabled(w->btn_heat, ui_token_accent(), in_wait_heat || can_enter);
     }
     if (w->btn_supply) {
         bool en = (data->state == PLANT_STATE_WASHING &&
                    data->wash_sub == WASH_SUB_WAIT_SUPPLY);
-        if (en) lv_obj_remove_state(w->btn_supply, LV_STATE_DISABLED);
-        else    lv_obj_add_state(w->btn_supply, LV_STATE_DISABLED);
+        set_action_btn_enabled(w->btn_supply, ui_token_accent(), en);
     }
     if (w->btn_drain) {
         bool en = (data->state == PLANT_STATE_WASHING &&
                    data->wash_sub == WASH_SUB_WAIT_DRAIN);
-        if (en) lv_obj_remove_state(w->btn_drain, LV_STATE_DISABLED);
-        else    lv_obj_add_state(w->btn_drain, LV_STATE_DISABLED);
+        set_action_btn_enabled(w->btn_drain, ui_token_accent(), en);
     }
 
     /* Динамическая подсказка оператору для каждой стадии и паузы переключения кранов */
     if (w->hint_lbl) {
-        char hbuf[256];
+        char hbuf[384];
         if (data->state != PLANT_STATE_WASHING) {
             snprintf(hbuf, sizeof(hbuf),
                      "Переведите установку в ожидание (IDLE), проверьте краны бака химмойки "
-                     "и нажмите «Режим химмойки».");
+                     "и нажмите \"Режим химмойки\".");
         } else {
             switch (data->wash_sub) {
             case WASH_SUB_WAIT_HEAT:
                 snprintf(hbuf, sizeof(hbuf),
                          "Всё оборудование остановлено. Проверьте краны контура нагрева "
-                         "и нажмите «Запустить реагент + нагрев» (дозатор RO5 %d с, ТЭН до %.1f°C).",
+                         "и нажмите \"Запустить реагент + нагрев\" (дозатор RO5 %d с, ТЭН до %.1f°C).",
                          data->set_washing.doser_time_s, (double)data->set_washing.target_temp_C);
                 break;
             case WASH_SUB_HEATING:
                 snprintf(hbuf, sizeof(hbuf),
                          "Стадия 1: работает насос RO1 + ТЭН RO4 + подача реагента RO5 (%d с). "
-                         "Ожидайте нагрева до %.1f°C — затем насос остановится автоматически.",
+                         "Ожидайте нагрева до %.1f°C - затем насос остановится автоматически.",
                          data->set_washing.doser_time_s, (double)data->set_washing.target_temp_C);
                 break;
             case WASH_SUB_WAIT_SUPPLY:
                 snprintf(hbuf, sizeof(hbuf),
                          "СТОП ДЛЯ ПЕРЕКЛЮЧЕНИЯ КРАНОВ: переключите краны на подачу "
-                         "раствора к мембранам и нажмите «Подтвердить подачу к мембр.».");
+                         "раствора к мембранам и нажмите \"Подтвердить подачу к мембр.\".");
                 break;
             case WASH_SUB_SUPPLY:
                 snprintf(hbuf, sizeof(hbuf),
@@ -682,7 +694,7 @@ void scr_washing_update(lv_obj_t *container, const plant_data_t *data, uint32_t 
             case WASH_SUB_WAIT_DRAIN:
                 snprintf(hbuf, sizeof(hbuf),
                          "СТОП ДЛЯ ПЕРЕКЛЮЧЕНИЯ КРАНОВ: переключите краны на промывку и вывод "
-                         "раствора в отхожую ёмкость, затем нажмите «Подтвердить промывку / слив».");
+                         "раствора в отхожую ёмкость, затем нажмите \"Подтвердить промывку / слив\".");
                 break;
             case WASH_SUB_DRAIN:
                 snprintf(hbuf, sizeof(hbuf),

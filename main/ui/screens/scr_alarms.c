@@ -134,7 +134,8 @@ static lv_obj_t *make_alarm_row(lv_obj_t *parent, const alarm_entry_t *entry)
     /* Code */
     lv_obj_t *code = lv_label_create(row);
     lv_label_set_text(code, lang_alarm_text(entry->code));
-    lv_obj_set_width(code, 200);
+    lv_obj_set_width(code, 640);
+    lv_label_set_long_mode(code, LV_LABEL_LONG_DOT);
     lv_obj_set_style_text_color(code, COLOR_TEXT_PRIMARY, 0);
     lv_obj_set_style_text_font(code, UI_FONT_14, 0);
 
