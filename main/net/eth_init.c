@@ -16,6 +16,7 @@
 #include "esp_check.h"
 #include "driver/gpio.h"
 #include "freertos/event_groups.h"
+#include "esp_timer.h"
 #include "mdns.h"
 #include "sdkconfig.h"
 #include <stdio.h>
@@ -29,6 +30,83 @@ static char s_ip_str[20] = "--";
 
 /** Группа событий для синхронизации ожидания получения IP-адреса */
 static EventGroupHandle_t s_eth_event_group = NULL;
+
+/** Static storage for Ethernet driver handles (freed by eth_deinit) */
+static esp_eth_handle_t s_eth_handle = NULL;
+static esp_eth_mac_t *s_mac = NULL;
+static esp_eth_phy_t *s_phy = NULL;
+static esp_netif_t *s_eth_netif = NULL;
+
+#if CONFIG_ETH_DHCP_FALLBACK_ENABLE
+ESP_EVENT_DEFINE_BASE(RO_HMI_NET_EVENT);
+enum {
+    RO_HMI_NET_EVENT_DHCP_FALLBACK_TIMEOUT = 1,
+};
+
+static esp_timer_handle_t s_dhcp_fallback_timer = NULL;
+static bool               s_eth_link_up         = false;
+static bool               s_eth_got_dhcp_ip     = false;
+static bool               s_eth_using_static_ip = false;
+static uint32_t           s_eth_link_gen        = 0;
+static volatile uint32_t  s_timer_armed_gen     = 0;
+
+static void dhcp_fallback_timer_cb(void *arg)
+{
+    (void)arg;
+    uint32_t gen = s_timer_armed_gen;
+    (void)esp_event_post(RO_HMI_NET_EVENT, RO_HMI_NET_EVENT_DHCP_FALLBACK_TIMEOUT,
+                         &gen, sizeof(gen), 0);
+}
+
+static void ro_hmi_net_event_handler(void *arg, esp_event_base_t event_base,
+                                     int32_t event_id, void *event_data)
+{
+    (void)arg;
+    (void)event_base;
+    if (event_id != RO_HMI_NET_EVENT_DHCP_FALLBACK_TIMEOUT || !event_data) {
+        return;
+    }
+
+    uint32_t ev_gen = *(const uint32_t *)event_data;
+    if (!s_eth_link_up || s_eth_got_dhcp_ip || s_eth_using_static_ip ||
+        ev_gen != s_eth_link_gen || !s_eth_netif) {
+        return;
+    }
+
+    esp_err_t err = esp_netif_dhcpc_stop(s_eth_netif);
+    if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        ESP_LOGE(TAG, "esp_netif_dhcpc_stop failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    esp_netif_ip_info_t ip_info = {0};
+    if (esp_netif_str_to_ip4(CONFIG_ETH_FALLBACK_STATIC_IP, &ip_info.ip) != ESP_OK ||
+        esp_netif_str_to_ip4(CONFIG_ETH_FALLBACK_NETMASK, &ip_info.netmask) != ESP_OK ||
+        esp_netif_str_to_ip4(CONFIG_ETH_FALLBACK_GATEWAY, &ip_info.gw) != ESP_OK) {
+        ESP_LOGE(TAG, "Invalid fallback static IP configuration");
+        return;
+    }
+
+    s_eth_using_static_ip = true;
+    err = esp_netif_set_ip_info(s_eth_netif, &ip_info);
+    if (err != ESP_OK) {
+        s_eth_using_static_ip = false;
+        ESP_LOGE(TAG, "esp_netif_set_ip_info failed: %s", esp_err_to_name(err));
+        return;
+    }
+
+    esp_netif_dns_info_t dns_info = {0};
+    dns_info.ip.type = ESP_IPADDR_TYPE_V4;
+    dns_info.ip.u_addr.ip4 = ip_info.gw;
+    (void)esp_netif_set_dns_info(s_eth_netif, ESP_NETIF_DNS_MAIN, &dns_info);
+
+    ESP_LOGW(TAG, "DHCP timeout (%d ms) -> assigned fallback static IP %s/%s (gw %s)",
+             CONFIG_ETH_DHCP_FALLBACK_TIMEOUT_MS,
+             CONFIG_ETH_FALLBACK_STATIC_IP,
+             CONFIG_ETH_FALLBACK_NETMASK,
+             CONFIG_ETH_FALLBACK_GATEWAY);
+}
+#endif /* CONFIG_ETH_DHCP_FALLBACK_ENABLE */
 
 /**
  * Обработчик событий Ethernet и IP.
@@ -44,16 +122,52 @@ static EventGroupHandle_t s_eth_event_group = NULL;
 static void eth_event_handler(void *arg, esp_event_base_t event_base,
                               int32_t event_id, void *event_data)
 {
+    (void)arg;
     if (event_base == ETH_EVENT) {
         switch (event_id) {
         case ETHERNET_EVENT_CONNECTED:
             ESP_LOGI(TAG, "Ethernet link up");
+#if CONFIG_ETH_DHCP_FALLBACK_ENABLE
+            s_eth_link_up = true;
+            s_eth_got_dhcp_ip = false;
+            s_eth_using_static_ip = false;
+            s_eth_link_gen++;
+            if (s_eth_netif) {
+                esp_netif_dhcp_status_t st = ESP_NETIF_DHCP_INIT;
+                if (esp_netif_dhcpc_get_status(s_eth_netif, &st) == ESP_OK &&
+                    st == ESP_NETIF_DHCP_STOPPED) {
+                    (void)esp_netif_dhcpc_start(s_eth_netif);
+                }
+            }
+            if (s_dhcp_fallback_timer) {
+                (void)esp_timer_stop(s_dhcp_fallback_timer);
+                s_timer_armed_gen = s_eth_link_gen;
+                (void)esp_timer_start_once(s_dhcp_fallback_timer,
+                                           (uint64_t)CONFIG_ETH_DHCP_FALLBACK_TIMEOUT_MS * 1000ULL);
+                ESP_LOGI(TAG, "Waiting for DHCP (%d ms), fallback static IP: %s",
+                         CONFIG_ETH_DHCP_FALLBACK_TIMEOUT_MS, CONFIG_ETH_FALLBACK_STATIC_IP);
+            }
+#endif
             break;
         case ETHERNET_EVENT_DISCONNECTED:
             ESP_LOGW(TAG, "Ethernet link down");
+#if CONFIG_ETH_DHCP_FALLBACK_ENABLE
+            s_eth_link_up = false;
+            s_eth_got_dhcp_ip = false;
+            s_eth_link_gen++;
+            if (s_dhcp_fallback_timer) {
+                (void)esp_timer_stop(s_dhcp_fallback_timer);
+            }
+            if (s_eth_using_static_ip && s_eth_netif) {
+                s_eth_using_static_ip = false;
+                /* Reset ip_info and restore DHCP client to INIT while link is down */
+                (void)esp_netif_dhcpc_start(s_eth_netif);
+            }
+#endif
             snprintf(s_ip_str, sizeof(s_ip_str), "--");
-            /* MQTT status update moved to mqtt_app.c (MQTT_EVENT_DISCONNECTED handler)
-               to maintain HAL independence from services layer */
+            if (s_eth_event_group) {
+                xEventGroupClearBits(s_eth_event_group, ETH_GOT_IP_BIT);
+            }
             break;
         case ETHERNET_EVENT_START:
             ESP_LOGI(TAG, "Ethernet started");
@@ -66,19 +180,25 @@ static void eth_event_handler(void *arg, esp_event_base_t event_base,
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_ETH_GOT_IP) {
         ip_event_got_ip_t *event = (ip_event_got_ip_t *)event_data;
+        const char *ip_src = "DHCP";
+#if CONFIG_ETH_DHCP_FALLBACK_ENABLE
+        if (s_eth_using_static_ip) {
+            ip_src = "STATIC-FALLBACK";
+        } else {
+            s_eth_got_dhcp_ip = true;
+            if (s_dhcp_fallback_timer) {
+                (void)esp_timer_stop(s_dhcp_fallback_timer);
+            }
+        }
+#endif
         snprintf(s_ip_str, sizeof(s_ip_str), IPSTR, IP2STR(&event->ip_info.ip));
-        ESP_LOGI(TAG, "Got IP: %s", s_ip_str);
-        // Сигнализируем ожидающим задачам о получении IP
+        ESP_LOGI(TAG, "Got IP [%s]: %s (http://ro-hmi.local/)", ip_src, s_ip_str);
         if (s_eth_event_group) {
             xEventGroupSetBits(s_eth_event_group, ETH_GOT_IP_BIT);
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_ETH_LOST_IP) {
         ESP_LOGW(TAG, "Lost IP address");
         snprintf(s_ip_str, sizeof(s_ip_str), "--");
-        /* MQTT status update moved to mqtt_app.c (MQTT_EVENT_DISCONNECTED handler)
-           to maintain HAL independence from services layer */
-        // Сбросить бит ETH_GOT_IP_BIT при потере IP, чтобы eth_wait_for_ip()
-        // не вернул OK сразу при повторном коннекте с link down
         if (s_eth_event_group) {
             xEventGroupClearBits(s_eth_event_group, ETH_GOT_IP_BIT);
         }
@@ -100,11 +220,6 @@ static void eth_event_handler(void *arg, esp_event_base_t event_base,
  *
  * @return ESP_OK при успешной инициализации, код ошибки при неудаче
  */
-/** Static storage for Ethernet driver handles (freed by eth_deinit) */
-static esp_eth_handle_t s_eth_handle = NULL;
-static esp_eth_mac_t *s_mac = NULL;
-static esp_eth_phy_t *s_phy = NULL;
-static esp_netif_t *s_eth_netif = NULL;
 
 esp_err_t eth_init(void)
 {
@@ -181,6 +296,28 @@ esp_err_t eth_init(void)
     }
 
     /* Регистрация обработчиков событий Ethernet и IP */
+#if CONFIG_ETH_DHCP_FALLBACK_ENABLE
+    if (!s_dhcp_fallback_timer) {
+        const esp_timer_create_args_t tmr_args = {
+            .callback = &dhcp_fallback_timer_cb,
+            .arg = NULL,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "hmi_dhcp_fb",
+        };
+        err = esp_timer_create(&tmr_args, &s_dhcp_fallback_timer);
+        if (err != ESP_OK) {
+            ESP_LOGE(TAG, "DHCP fallback timer create failed: %s", esp_err_to_name(err));
+            goto cleanup;
+        }
+    }
+    err = esp_event_handler_register(RO_HMI_NET_EVENT, RO_HMI_NET_EVENT_DHCP_FALLBACK_TIMEOUT,
+                                     ro_hmi_net_event_handler, NULL);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "RO_HMI_NET_EVENT handler registration failed: %s", esp_err_to_name(err));
+        goto cleanup;
+    }
+#endif
+
     err = esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID,
                                      eth_event_handler, NULL);
     if (err != ESP_OK) {
@@ -228,6 +365,15 @@ esp_err_t eth_init(void)
     return ESP_OK;
 
 cleanup:
+#if CONFIG_ETH_DHCP_FALLBACK_ENABLE
+    if (s_dhcp_fallback_timer) {
+        (void)esp_timer_stop(s_dhcp_fallback_timer);
+        (void)esp_timer_delete(s_dhcp_fallback_timer);
+        s_dhcp_fallback_timer = NULL;
+    }
+    (void)esp_event_handler_unregister(RO_HMI_NET_EVENT, RO_HMI_NET_EVENT_DHCP_FALLBACK_TIMEOUT,
+                                       ro_hmi_net_event_handler);
+#endif
     if (s_eth_handle) {
         esp_eth_driver_uninstall(s_eth_handle);
         s_eth_handle = NULL;
@@ -257,6 +403,18 @@ cleanup:
  */
 esp_err_t eth_deinit(void)
 {
+#if CONFIG_ETH_DHCP_FALLBACK_ENABLE
+    if (s_dhcp_fallback_timer) {
+        (void)esp_timer_stop(s_dhcp_fallback_timer);
+        (void)esp_timer_delete(s_dhcp_fallback_timer);
+        s_dhcp_fallback_timer = NULL;
+    }
+    (void)esp_event_handler_unregister(RO_HMI_NET_EVENT, RO_HMI_NET_EVENT_DHCP_FALLBACK_TIMEOUT,
+                                       ro_hmi_net_event_handler);
+    s_eth_link_up = false;
+    s_eth_got_dhcp_ip = false;
+    s_eth_using_static_ip = false;
+#endif
     if (s_eth_handle) {
         esp_eth_driver_uninstall(s_eth_handle);
         s_eth_handle = NULL;
